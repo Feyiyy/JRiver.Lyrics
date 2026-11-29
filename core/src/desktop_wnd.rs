@@ -2,8 +2,8 @@ use crate::d2d_util::{
     build_pure_outer_stroke, build_text_outline_geometry, cast_d2d_dc_to_rt,
     create_capsule_glass_brushes, create_round_stroke_style, create_single_line_format,
     create_text_layout, create_vertical_accent_brush, draw_karaoke_layout, draw_soft_shadow_layout,
-    draw_text_vector_halo, draw_text_vector_outline, draw_vector_icon, rgb_to_d2d, to_wide_null,
-    ui_d2d_factory, ui_dwrite_factory, HiResTimer, VectorIcon,
+    draw_text_vector_halo, draw_text_vector_outline, draw_vector_icon, harmonize_desktop_accent,
+    lerp_rgb, rgb_to_d2d, to_wide_null, ui_d2d_factory, ui_dwrite_factory, HiResTimer, VectorIcon,
 };
 use crate::state::{SharedCore, WM_APP_REDRAW};
 use crate::types::{
@@ -132,8 +132,6 @@ struct DeskBrushCache {
     btn_fg: ID2D1SolidColorBrush,
     white: ID2D1SolidColorBrush,
     accent: ID2D1SolidColorBrush,
-    sub: ID2D1SolidColorBrush,
-    preview: ID2D1SolidColorBrush,
     shadow_outer: ID2D1SolidColorBrush,
     shadow_inner: ID2D1SolidColorBrush,
 }
@@ -146,17 +144,15 @@ impl DeskBrushCache {
             btn_bg: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.08 }, None).ok()?,
             btn_hover: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.22 }, None).ok()?,
             btn_fg: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.95, g: 0.97, b: 1.0, a: 0.96 }, None).ok()?,
-            white: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.99, g: 0.995, b: 1.0, a: 1.0 }, None).ok()?,
-            accent: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.36, g: 0.88, b: 0.90, a: 1.0 }, None).ok()?,
-            sub: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.94, g: 0.96, b: 1.0, a: 1.0 }, None).ok()?,
-            preview: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.95, g: 0.97, b: 1.0, a: 1.0 }, None).ok()?,
-            shadow_outer: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 10.0 / 255.0, g: 14.0 / 255.0, b: 22.0 / 255.0, a: 1.0 }, None).ok()?,
-            shadow_inner: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, None).ok()?,
+            white: rt.CreateSolidColorBrush(&rgb_to_d2d(0xF6F8FC, 1.0), None).ok()?,
+            accent: rt.CreateSolidColorBrush(&rgb_to_d2d(0x5CE1E6, 1.0), None).ok()?,
+            shadow_outer: rt.CreateSolidColorBrush(&rgb_to_d2d(0x0A0D16, 1.0), None).ok()?,
+            shadow_inner: rt.CreateSolidColorBrush(&rgb_to_d2d(0x04060A, 1.0), None).ok()?,
         })
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct DeskLineCacheKey {
     text: String,
     max_w_q: u32,
@@ -165,11 +161,85 @@ struct DeskLineCacheKey {
     align_val: i32,
 }
 
+#[derive(Clone)]
 struct CachedDeskLine {
     key: DeskLineCacheKey,
     layout: IDWriteTextLayout,
     outline_geom: Option<ID2D1Geometry>,
     outer_halo: Option<ID2D1Geometry>,
+}
+
+#[derive(Clone)]
+struct SlotOutgoing {
+    cached: CachedDeskLine,
+    align: DWRITE_TEXT_ALIGNMENT,
+    origin_x: f32,
+    base_y: f32,
+    max_w: f32,
+    font_size: f32,
+    scale: f32,
+    active_mix: f32,
+    words: Option<Vec<crate::types::WordSpan>>,
+    frozen_ms: i64,
+    started: Instant,
+}
+
+struct SlotAnim {
+    has_cur: bool,
+    cur_text: String,
+    cur_doc_ver: u64,
+    cur_is_active: bool,
+    cur_role_tag: u8,
+    last_draw_origin_x: f32,
+    last_draw_y: f32,
+    last_draw_max_w: f32,
+    last_draw_font_size: f32,
+    last_draw_align: DWRITE_TEXT_ALIGNMENT,
+    last_words: Option<Vec<crate::types::WordSpan>>,
+    last_frozen_ms: i64,
+    enter_start: Instant,
+    enter_delay_s: f32,
+    promote_start: Instant,
+    from_scale: f32,
+    to_scale: f32,
+    from_active_mix: f32,
+    to_active_mix: f32,
+    cur_scale: f32,
+    cur_active_mix: f32,
+    cur_alpha: f32,
+    cur_dy: f32,
+    outgoing: Option<SlotOutgoing>,
+}
+
+impl SlotAnim {
+    fn new(now: Instant) -> Self {
+        Self {
+            has_cur: false,
+            cur_text: String::new(),
+            cur_doc_ver: 0,
+            cur_is_active: false,
+            cur_role_tag: 0,
+            last_draw_origin_x: 0.0,
+            last_draw_y: 0.0,
+            last_draw_max_w: 0.0,
+            last_draw_font_size: 28.0,
+            last_draw_align: DWRITE_TEXT_ALIGNMENT_CENTER,
+            last_words: None,
+            last_frozen_ms: 0,
+            enter_start: now,
+            enter_delay_s: 0.0,
+            promote_start: now,
+            from_scale: 1.0,
+            to_scale: 1.0,
+            from_active_mix: 1.0,
+            to_active_mix: 1.0,
+            cur_scale: 1.0,
+            cur_active_mix: 1.0,
+            cur_alpha: 1.0,
+            cur_dy: 0.0,
+            outgoing: None,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -190,7 +260,10 @@ struct DeskFrameKey {
     doc_ver: u64,
     active_idx: i32,
     in_interlude: bool,
-    line_fade_q: u32,
+    slot0_anim_q: u32,
+    slot1_anim_q: u32,
+    slot0_out_q: u32,
+    slot1_out_q: u32,
     karaoke_tick: i64,
     offset_preview: Option<i64>,
     track_label: String,
@@ -341,6 +414,7 @@ struct DesktopWndState {
     outline_stroke: Option<ID2D1StrokeStyle>,
     btn_fmt: Option<IDWriteTextFormat>,
     line_slots: [Option<CachedDeskLine>; 2],
+    slot_anims: [SlotAnim; 2],
     last_frame: Option<DeskFrameKey>,
     hovered: bool,
     tracking_mouse: bool,
@@ -353,9 +427,6 @@ struct DesktopWndState {
     is_animating: bool,
     last_anim_time: Instant,
     hover_anim: f32,
-    line_fade: f32,
-    line_anim_start: Instant,
-    last_active_key: (i32, bool),
     buttons: Vec<DeskBtn>,
     hover_btn: Option<DeskBtnKind>,
 }
@@ -429,7 +500,7 @@ impl DesktopWndState {
         let _ = fmt.SetTextAlignment(align);
         let layout = create_text_layout(dw, text, &fmt, max_w, font_size * 1.45)?;
         let outline_geom = d2d.and_then(|f| build_text_outline_geometry(f, &layout));
-        let stroke_w = (font_size * 0.06).clamp(1.4, 2.3);
+        let stroke_w = (font_size * 0.13).clamp(2.8, 4.8);
         let outer_halo = match (d2d, outline_geom.as_ref()) {
             (Some(f), Some(g)) => build_pure_outer_stroke(f, g, stroke_w, self.outline_stroke.as_ref()),
             _ => None,
@@ -582,6 +653,7 @@ pub fn ensure_desktop_window(core: &Arc<Mutex<SharedCore>>) -> HWND {
         outline_stroke: None,
         btn_fmt: None,
         line_slots: [None, None],
+        slot_anims: [SlotAnim::new(Instant::now()), SlotAnim::new(Instant::now())],
         last_frame: None,
         hovered: false,
         tracking_mouse: false,
@@ -594,9 +666,6 @@ pub fn ensure_desktop_window(core: &Arc<Mutex<SharedCore>>) -> HWND {
         is_animating: false,
         last_anim_time: Instant::now(),
         hover_anim: 0.0,
-        line_fade: 1.0,
-        line_anim_start: Instant::now(),
-        last_active_key: (-1, false),
         buttons: Vec::new(),
         hover_btn: None,
     });
@@ -728,75 +797,116 @@ fn default_desktop_pos(w: i32, h: i32) -> (i32, i32) {
     (x.max(rc.left), y.max(rc.top))
 }
 
-unsafe fn draw_desktop_line_cached(
-    st: &mut DesktopWndState,
-    slot: usize,
+#[inline]
+fn ease_out_cubic(t: f32) -> f32 {
+    let k = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - k).powi(3)
+}
+
+unsafe fn draw_line_geometry_pass(
     rt: &ID2D1RenderTarget,
-    dw: &IDWriteFactory,
-    d2d: Option<&ID2D1Factory1>,
-    text: &str,
-    font_size: f32,
-    bold: bool,
+    stroke_style: Option<&ID2D1StrokeStyle>,
+    line: &CachedDeskLine,
     align: DWRITE_TEXT_ALIGNMENT,
     origin_x: f32,
     origin_y: f32,
     max_w: f32,
+    font_size: f32,
+    draw_scale: f32,
+    line_alpha: f32,
+    active_mix: f32,
+    accent_rgb: u32,
+    unsung_rgb: u32,
     base_brush: &ID2D1SolidColorBrush,
     accent_brush: &ID2D1SolidColorBrush,
-    accent_rgb: u32,
-    accent_alpha: f32,
     shadow_outer: &ID2D1SolidColorBrush,
     shadow_inner: &ID2D1SolidColorBrush,
     words: Option<&[crate::types::WordSpan]>,
     effective_ms: i64,
-    is_active: bool,
     outline_alpha: f32,
     shadow_alpha: f32,
-    dpi_scale: f32,
 ) {
-    let Some((layout, outline_geom, outer_halo)) =
-        st.get_or_build_line(slot, dw, d2d, text, font_size, bold, align, max_w)
-    else {
+    if line_alpha <= 0.01 {
         return;
-    };
-    let origin = windows_numerics::Vector2 { X: origin_x, Y: origin_y };
+    }
 
-    if let Some(ref halo) = outer_halo {
+    let mut saved_xf = windows_numerics::Matrix3x2::default();
+    rt.GetTransform(&mut saved_xf);
+
+    let s = draw_scale.clamp(0.65, 1.15);
+    if (s - 1.0).abs() > 0.002 {
+        let ax = match align.0 {
+            x if x == DWRITE_TEXT_ALIGNMENT_CENTER.0 => origin_x + max_w * 0.5,
+            x if x == DWRITE_TEXT_ALIGNMENT_TRAILING.0 => origin_x + max_w,
+            _ => origin_x,
+        };
+        let ay = origin_y + font_size * 0.58;
+        let scale_xf = windows_numerics::Matrix3x2 {
+            M11: s,
+            M12: 0.0,
+            M21: 0.0,
+            M22: s,
+            M31: ax * (1.0 - s),
+            M32: ay * (1.0 - s),
+        };
+        rt.SetTransform(&windows_numerics::Matrix3x2 {
+            M11: scale_xf.M11 * saved_xf.M11 + scale_xf.M12 * saved_xf.M21,
+            M12: scale_xf.M11 * saved_xf.M12 + scale_xf.M12 * saved_xf.M22,
+            M21: scale_xf.M21 * saved_xf.M11 + scale_xf.M22 * saved_xf.M21,
+            M22: scale_xf.M21 * saved_xf.M12 + scale_xf.M22 * saved_xf.M22,
+            M31: scale_xf.M31 * saved_xf.M11 + scale_xf.M32 * saved_xf.M21 + saved_xf.M31,
+            M32: scale_xf.M31 * saved_xf.M12 + scale_xf.M32 * saved_xf.M22 + saved_xf.M32,
+        });
+    }
+
+    let origin = windows_numerics::Vector2 { X: origin_x, Y: origin_y };
+    let eff_shadow = (shadow_alpha * line_alpha).clamp(0.0, 1.0);
+    if let Some(ref halo) = line.outer_halo {
         draw_text_vector_halo(
             rt,
+            line.outline_geom.as_ref(),
             halo,
             origin,
             shadow_outer,
             shadow_inner,
             outline_alpha,
-            shadow_alpha,
+            eff_shadow,
         );
-    } else if let Some(ref geom) = outline_geom {
-        let stroke_w = (font_size * 0.06).clamp(1.4, 2.3);
+    } else if let Some(ref geom) = line.outline_geom {
+        let stroke_w = (font_size * 0.13).clamp(2.8, 4.8);
         draw_text_vector_outline(
             rt,
             geom,
-            st.outline_stroke.as_ref(),
+            stroke_style,
             origin,
             stroke_w,
             shadow_outer,
             shadow_inner,
             outline_alpha,
-            shadow_alpha,
+            eff_shadow,
         );
     } else {
-        draw_soft_shadow_layout(rt, &layout, origin, shadow_alpha, shadow_outer, shadow_inner);
+        draw_soft_shadow_layout(rt, &line.layout, origin, eff_shadow, shadow_outer, shadow_inner);
     }
 
+    let mix = active_mix.clamp(0.0, 1.0);
+    let preview_factor = 0.86 + 0.14 * mix;
+    let fill_alpha = (line_alpha * preview_factor).clamp(0.0, 1.0);
+    base_brush.SetColor(&rgb_to_d2d(unsung_rgb, fill_alpha));
+
+    let sung_rgb = harmonize_desktop_accent(accent_rgb);
     let grad_accent = create_vertical_accent_brush(
         rt,
-        accent_rgb,
+        sung_rgb,
         origin_y,
         origin_y + font_size * 1.25,
-        accent_alpha,
+        fill_alpha,
     )
     .and_then(|g| g.cast::<ID2D1Brush>().ok());
-    let solid_accent_base = accent_brush.cast::<ID2D1Brush>().ok();
+    let solid_accent_base = {
+        accent_brush.SetColor(&rgb_to_d2d(sung_rgb, fill_alpha));
+        accent_brush.cast::<ID2D1Brush>().ok()
+    };
     let accent_fill_ref = grad_accent.as_ref().or(solid_accent_base.as_ref());
 
     if let Some(wds) = words {
@@ -804,27 +914,273 @@ unsafe fn draw_desktop_line_cached(
             if let (Ok(base_b), Some(acc_b)) = (base_brush.cast::<ID2D1Brush>(), accent_fill_ref) {
                 draw_karaoke_layout(
                     rt,
-                    &layout,
+                    &line.layout,
                     origin,
                     &base_b,
                     acc_b,
+                    sung_rgb,
+                    unsung_rgb,
+                    fill_alpha,
                     wds,
                     effective_ms,
                     None,
-                    dpi_scale,
                 );
+                rt.SetTransform(&saved_xf);
                 return;
             }
         }
     }
 
-    if is_active {
-        if let Some(acc_b) = accent_fill_ref {
-            rt.DrawTextLayout(origin, &layout, acc_b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    if mix > 0.05 {
+        if mix >= 0.99 {
+            if let Some(acc_b) = accent_fill_ref {
+                rt.DrawTextLayout(origin, &line.layout, acc_b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                rt.SetTransform(&saved_xf);
+                return;
+            }
+        } else {
+            let blended = lerp_rgb(unsung_rgb, sung_rgb, mix);
+            accent_brush.SetColor(&rgb_to_d2d(blended, fill_alpha));
+            rt.DrawTextLayout(origin, &line.layout, accent_brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            rt.SetTransform(&saved_xf);
             return;
         }
     }
-    rt.DrawTextLayout(origin, &layout, base_brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    rt.DrawTextLayout(origin, &line.layout, base_brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    rt.SetTransform(&saved_xf);
+}
+
+struct SlotTarget<'a> {
+    text: &'a str,
+    font_size: f32,
+    bold: bool,
+    align: DWRITE_TEXT_ALIGNMENT,
+    origin_x: f32,
+    origin_y: f32,
+    max_w: f32,
+    words: Option<&'a [crate::types::WordSpan]>,
+    is_active: bool,
+    is_secondary: bool,
+    target_scale: f32,
+    role_tag: u8,
+}
+
+fn step_slot_animation(
+    st: &mut DesktopWndState,
+    slot: usize,
+    target: Option<&SlotTarget<'_>>,
+    doc_ver: u64,
+    effective_ms: i64,
+    now: Instant,
+) -> bool {
+    const ENTER_DUR: f32 = 0.28;
+    const PROMOTE_DUR: f32 = 0.26;
+    const EXIT_DUR: f32 = 0.22;
+
+    let anim = &mut st.slot_anims[slot];
+    if let Some(ref out) = anim.outgoing {
+        if (now - out.started).as_secs_f32() >= EXIT_DUR {
+            anim.outgoing = None;
+        }
+    }
+
+    match target {
+        None => {
+            if anim.has_cur {
+                if let Some(cached) = st.line_slots[slot].clone() {
+                    anim.outgoing = Some(SlotOutgoing {
+                        cached,
+                        align: anim.last_draw_align,
+                        origin_x: anim.last_draw_origin_x,
+                        base_y: anim.last_draw_y,
+                        max_w: anim.last_draw_max_w,
+                        font_size: anim.last_draw_font_size,
+                        scale: anim.cur_scale,
+                        active_mix: anim.cur_active_mix,
+                        words: anim.last_words.clone(),
+                        frozen_ms: anim.last_frozen_ms,
+                        started: now,
+                    });
+                }
+                anim.has_cur = false;
+                anim.cur_text.clear();
+            }
+            anim.outgoing.is_some()
+        }
+        Some(t) => {
+            let text_changed = !anim.has_cur
+                || anim.cur_text != t.text
+                || anim.cur_doc_ver != doc_ver
+                || anim.cur_role_tag != t.role_tag;
+
+            if text_changed {
+                if anim.has_cur {
+                    if let Some(cached) = st.line_slots[slot].clone() {
+                        anim.outgoing = Some(SlotOutgoing {
+                            cached,
+                            align: anim.last_draw_align,
+                            origin_x: anim.last_draw_origin_x,
+                            base_y: anim.last_draw_y,
+                            max_w: anim.last_draw_max_w,
+                            font_size: anim.last_draw_font_size,
+                            scale: anim.cur_scale,
+                            active_mix: anim.cur_active_mix,
+                            words: anim.last_words.clone(),
+                            frozen_ms: anim.last_frozen_ms,
+                            started: now,
+                        });
+                    }
+                }
+                anim.has_cur = true;
+                anim.cur_text = t.text.to_string();
+                anim.cur_doc_ver = doc_ver;
+                anim.cur_is_active = t.is_active;
+                anim.cur_role_tag = t.role_tag;
+                anim.enter_start = now;
+                anim.enter_delay_s = if anim.outgoing.is_some() && !t.is_active { 0.04 } else { 0.0 };
+                anim.promote_start = now;
+                anim.from_scale = t.target_scale * 0.94;
+                anim.to_scale = t.target_scale;
+                let mix = if t.is_active { 1.0 } else { 0.0 };
+                anim.from_active_mix = mix;
+                anim.to_active_mix = mix;
+            } else if anim.cur_is_active != t.is_active || (anim.to_scale - t.target_scale).abs() > 0.01 {
+                anim.cur_is_active = t.is_active;
+                anim.promote_start = now;
+                anim.from_scale = anim.cur_scale;
+                anim.to_scale = t.target_scale;
+                anim.from_active_mix = anim.cur_active_mix;
+                anim.to_active_mix = if t.is_active { 1.0 } else { 0.0 };
+            }
+
+            anim.last_draw_origin_x = t.origin_x;
+            anim.last_draw_y = t.origin_y;
+            anim.last_draw_max_w = t.max_w;
+            anim.last_draw_font_size = t.font_size;
+            anim.last_draw_align = t.align;
+            anim.last_words = t.words.map(|w| w.to_vec());
+            anim.last_frozen_ms = effective_ms;
+
+            let enter_elapsed = ((now - anim.enter_start).as_secs_f32() - anim.enter_delay_s).max(0.0);
+            let enter_t = (enter_elapsed / ENTER_DUR).clamp(0.0, 1.0);
+            let enter_ease = ease_out_cubic(enter_t);
+            anim.cur_alpha = enter_ease;
+            anim.cur_dy = (1.0 - enter_ease) * if t.is_active { 11.0 } else { 8.0 };
+
+            let promo_elapsed = (now - anim.promote_start).as_secs_f32();
+            let promo_t = (promo_elapsed / PROMOTE_DUR).clamp(0.0, 1.0);
+            let promo_ease = ease_out_cubic(promo_t);
+            anim.cur_scale = anim.from_scale + (anim.to_scale - anim.from_scale) * promo_ease;
+            anim.cur_active_mix =
+                anim.from_active_mix + (anim.to_active_mix - anim.from_active_mix) * promo_ease;
+
+            (enter_t < 1.0) || (promo_t < 1.0) || anim.outgoing.is_some()
+        }
+    }
+}
+
+unsafe fn render_slot_animated(
+    st: &mut DesktopWndState,
+    slot: usize,
+    target: Option<&SlotTarget<'_>>,
+    rt: &ID2D1RenderTarget,
+    dw: &IDWriteFactory,
+    d2d: Option<&ID2D1Factory1>,
+    base_brush: &ID2D1SolidColorBrush,
+    accent_brush: &ID2D1SolidColorBrush,
+    accent_rgb: u32,
+    pause_dim: f32,
+    outline_alpha: f32,
+    shadow_alpha: f32,
+    effective_ms: i64,
+    now: Instant,
+) {
+    let stroke_style = st.outline_stroke.clone();
+    let shadow_outer = st.brushes.as_ref().unwrap().shadow_outer.clone();
+    let shadow_inner = st.brushes.as_ref().unwrap().shadow_inner.clone();
+
+    if let Some(ref out) = st.slot_anims[slot].outgoing.clone() {
+        let t = ((now - out.started).as_secs_f32() / 0.22).clamp(0.0, 1.0);
+        let ease = ease_out_cubic(t);
+        let out_alpha = (1.0 - ease) * pause_dim;
+        let out_y = out.base_y - 11.0 * ease;
+        let out_scale = out.scale * (1.0 - 0.04 * ease);
+        let out_unsung = lerp_rgb(0xDCE4F2, 0xF6F8FC, out.active_mix);
+        draw_line_geometry_pass(
+            rt,
+            stroke_style.as_ref(),
+            &out.cached,
+            out.align,
+            out.origin_x,
+            out_y,
+            out.max_w,
+            out.font_size,
+            out_scale,
+            out_alpha,
+            out.active_mix,
+            accent_rgb,
+            out_unsung,
+            base_brush,
+            accent_brush,
+            &shadow_outer,
+            &shadow_inner,
+            out.words.as_deref(),
+            out.frozen_ms,
+            outline_alpha,
+            shadow_alpha,
+        );
+    }
+
+    if let Some(t) = target {
+        let Some((layout, outline_geom, outer_halo)) =
+            st.get_or_build_line(slot, dw, d2d, t.text, t.font_size, t.bold, t.align, t.max_w)
+        else {
+            return;
+        };
+        let cached = CachedDeskLine {
+            key: DeskLineCacheKey {
+                text: t.text.to_string(),
+                max_w_q: (t.max_w * 4.0).round() as u32,
+                font_sz_q: (t.font_size * 10.0).round() as u32,
+                bold: t.bold,
+                align_val: t.align.0,
+            },
+            layout,
+            outline_geom,
+            outer_halo,
+        };
+        let anim = &st.slot_anims[slot];
+        let alpha = (anim.cur_alpha * pause_dim).clamp(0.0, 1.0);
+        let y = t.origin_y + anim.cur_dy;
+        let unsung = if t.is_secondary {
+            0xE8EFFA
+        } else {
+            lerp_rgb(0xDCE4F2, 0xF6F8FC, anim.cur_active_mix)
+        };
+        draw_line_geometry_pass(
+            rt,
+            stroke_style.as_ref(),
+            &cached,
+            t.align,
+            t.origin_x,
+            y,
+            t.max_w,
+            t.font_size,
+            anim.cur_scale,
+            alpha,
+            anim.cur_active_mix,
+            accent_rgb,
+            unsung,
+            base_brush,
+            accent_brush,
+            &shadow_outer,
+            &shadow_inner,
+            t.words,
+            effective_ms,
+            outline_alpha,
+            shadow_alpha,
+        );
+    }
 }
 
 unsafe fn render_desktop(st: &mut DesktopWndState) {
@@ -953,30 +1309,305 @@ unsafe fn render_desktop(st: &mut DesktopWndState) {
     let bar_alpha = st.hover_anim;
     let show_bar = bar_alpha > 0.02;
 
-    let cur_active_key = (active_idx.map_or(-1, |i| i as i32), in_interlude);
-    if st.last_active_key != cur_active_key {
-        st.last_active_key = cur_active_key;
-        st.line_anim_start = now;
-        st.line_fade = 0.0;
-    }
-    let elapsed_line = (now - st.line_anim_start).as_secs_f32();
-    let mut animating_line = false;
-    if elapsed_line < 0.18 {
-        let t = (elapsed_line / 0.18).clamp(0.0, 1.0);
-        st.line_fade = 1.0 - (1.0 - t).powi(3);
-        animating_line = true;
-    } else {
-        st.line_fade = 1.0;
-    }
-    let animating_now = animating_hover || animating_line;
-
     let effective_cur = if in_interlude { None } else { cur_line.clone() };
     let has_karaoke_now = cfg.enable_karaoke
         && effective_cur
             .as_ref()
             .map_or(false, |l| !l.words.is_empty() && effective_ms <= l.end_ms + 80);
-    let tick_step_ms = if cfg.perf_mode == PerfMode::Eco { 16 } else { 10 };
+    let tick_step_ms = if cfg.perf_mode == PerfMode::Eco { 16 } else { 8 };
     let karaoke_tick = if has_karaoke_now { effective_ms / tick_step_ms } else { -1 };
+
+    let text_top = 42.0f32;
+    let pad_x = 18.0f32;
+    let avail_w = (dip_w - pad_x * 2.0).max(120.0);
+    let font_size = cfg.desktop_font_size.clamp(20.0, 48.0);
+    let sub_size = (font_size * 0.62).max(13.0);
+
+    let inst_msg = if is_instrumental {
+        format!("♪  {}  （纯音乐）", track_label)
+    } else {
+        String::new()
+    };
+    let interlude_msg = if in_interlude {
+        format!("♪  {}", track_label)
+    } else {
+        String::new()
+    };
+    let sec_text = effective_cur
+        .as_ref()
+        .and_then(|l| format_secondary_line(l, &cfg))
+        .map(|s| s.replace('\n', "  /  "));
+
+    let mut slot0_target: Option<SlotTarget<'_>> = None;
+    let mut slot1_target: Option<SlotTarget<'_>> = None;
+
+    if is_instrumental {
+        slot0_target = Some(SlotTarget {
+            text: &inst_msg,
+            font_size: font_size * 0.88,
+            bold: true,
+            align: DWRITE_TEXT_ALIGNMENT_CENTER,
+            origin_x: pad_x,
+            origin_y: text_top + 10.0,
+            max_w: avail_w,
+            words: None,
+            is_active: true,
+            is_secondary: false,
+            target_scale: 1.0,
+            role_tag: 1,
+        });
+    } else if in_interlude {
+        slot0_target = Some(SlotTarget {
+            text: &interlude_msg,
+            font_size: font_size * 0.88,
+            bold: true,
+            align: DWRITE_TEXT_ALIGNMENT_CENTER,
+            origin_x: pad_x,
+            origin_y: text_top,
+            max_w: avail_w,
+            words: None,
+            is_active: false,
+            is_secondary: false,
+            target_scale: 1.0,
+            role_tag: 1,
+        });
+        if let Some(ref nl) = next_line {
+            slot1_target = Some(SlotTarget {
+                text: &nl.text,
+                font_size: sub_size,
+                bold: false,
+                align: DWRITE_TEXT_ALIGNMENT_CENTER,
+                origin_x: pad_x,
+                origin_y: text_top + font_size * 1.32,
+                max_w: avail_w,
+                words: None,
+                is_active: false,
+                is_secondary: true,
+                target_scale: 1.0,
+                role_tag: 2,
+            });
+        }
+    } else {
+        match cfg.desktop_layout {
+            DesktopLayoutMode::SingleLine => {
+                let primary = effective_cur.as_ref().map(|l| l.text.as_str()).unwrap_or(&track_label);
+                let wds = effective_cur.as_ref().filter(|_| cfg.enable_karaoke).map(|l| l.words.as_slice());
+                slot0_target = Some(SlotTarget {
+                    text: primary,
+                    font_size,
+                    bold: true,
+                    align: DWRITE_TEXT_ALIGNMENT_CENTER,
+                    origin_x: pad_x,
+                    origin_y: text_top + 4.0,
+                    max_w: avail_w,
+                    words: wds,
+                    is_active: effective_cur.is_some(),
+                    is_secondary: false,
+                    target_scale: 1.0,
+                    role_tag: 1,
+                });
+            }
+            DesktopLayoutMode::Centered => {
+                let primary = effective_cur.as_ref().map(|l| l.text.as_str()).unwrap_or(&track_label);
+                let wds = effective_cur.as_ref().filter(|_| cfg.enable_karaoke).map(|l| l.words.as_slice());
+                slot0_target = Some(SlotTarget {
+                    text: primary,
+                    font_size,
+                    bold: true,
+                    align: DWRITE_TEXT_ALIGNMENT_CENTER,
+                    origin_x: pad_x,
+                    origin_y: text_top,
+                    max_w: avail_w,
+                    words: wds,
+                    is_active: effective_cur.is_some(),
+                    is_secondary: false,
+                    target_scale: 1.0,
+                    role_tag: 1,
+                });
+                if let Some(ref stxt) = sec_text {
+                    slot1_target = Some(SlotTarget {
+                        text: stxt,
+                        font_size: sub_size,
+                        bold: false,
+                        align: DWRITE_TEXT_ALIGNMENT_CENTER,
+                        origin_x: pad_x,
+                        origin_y: text_top + font_size * 1.32,
+                        max_w: avail_w,
+                        words: None,
+                        is_active: false,
+                        is_secondary: true,
+                        target_scale: 1.0,
+                        role_tag: 2,
+                    });
+                } else if let Some(ref nl) = next_line {
+                    slot1_target = Some(SlotTarget {
+                        text: &nl.text,
+                        font_size: sub_size,
+                        bold: false,
+                        align: DWRITE_TEXT_ALIGNMENT_CENTER,
+                        origin_x: pad_x,
+                        origin_y: text_top + font_size * 1.32,
+                        max_w: avail_w,
+                        words: None,
+                        is_active: false,
+                        is_secondary: true,
+                        target_scale: 1.0,
+                        role_tag: 2,
+                    });
+                }
+            }
+            DesktopLayoutMode::Staggered => {
+                if let Some(ref stxt) = sec_text {
+                    let primary = effective_cur.as_ref().map(|l| l.text.as_str()).unwrap_or(&track_label);
+                    let wds = effective_cur.as_ref().filter(|_| cfg.enable_karaoke).map(|l| l.words.as_slice());
+                    slot0_target = Some(SlotTarget {
+                        text: primary,
+                        font_size,
+                        bold: true,
+                        align: DWRITE_TEXT_ALIGNMENT_CENTER,
+                        origin_x: pad_x,
+                        origin_y: text_top,
+                        max_w: avail_w,
+                        words: wds,
+                        is_active: effective_cur.is_some(),
+                        is_secondary: false,
+                        target_scale: 1.0,
+                        role_tag: 1,
+                    });
+                    slot1_target = Some(SlotTarget {
+                        text: stxt,
+                        font_size: sub_size,
+                        bold: false,
+                        align: DWRITE_TEXT_ALIGNMENT_CENTER,
+                        origin_x: pad_x,
+                        origin_y: text_top + font_size * 1.32,
+                        max_w: avail_w,
+                        words: None,
+                        is_active: false,
+                        is_secondary: true,
+                        target_scale: 1.0,
+                        role_tag: 2,
+                    });
+                } else if let (Some(idx), Some(ref cl)) = (active_idx, &effective_cur) {
+                    let top_active = idx % 2 == 0;
+                    let row1_y = text_top;
+                    let row2_y = text_top + font_size * 1.28;
+                    let cur_wds = if cfg.enable_karaoke { Some(cl.words.as_slice()) } else { None };
+                    if top_active {
+                        slot0_target = Some(SlotTarget {
+                            text: &cl.text,
+                            font_size,
+                            bold: true,
+                            align: DWRITE_TEXT_ALIGNMENT_LEADING,
+                            origin_x: pad_x,
+                            origin_y: row1_y,
+                            max_w: avail_w * 0.92,
+                            words: cur_wds,
+                            is_active: true,
+                            is_secondary: false,
+                            target_scale: 1.0,
+                            role_tag: 1,
+                        });
+                        if let Some(ref nl) = next_line {
+                            slot1_target = Some(SlotTarget {
+                                text: &nl.text,
+                                font_size,
+                                bold: true,
+                                align: DWRITE_TEXT_ALIGNMENT_TRAILING,
+                                origin_x: pad_x + avail_w * 0.08,
+                                origin_y: row2_y,
+                                max_w: avail_w * 0.92,
+                                words: None,
+                                is_active: false,
+                                is_secondary: false,
+                                target_scale: 0.80,
+                                role_tag: 1,
+                            });
+                        }
+                    } else {
+                        if let Some(ref nl) = next_line {
+                            slot0_target = Some(SlotTarget {
+                                text: &nl.text,
+                                font_size,
+                                bold: true,
+                                align: DWRITE_TEXT_ALIGNMENT_LEADING,
+                                origin_x: pad_x,
+                                origin_y: row1_y,
+                                max_w: avail_w * 0.92,
+                                words: None,
+                                is_active: false,
+                                is_secondary: false,
+                                target_scale: 0.80,
+                                role_tag: 1,
+                            });
+                        }
+                        slot1_target = Some(SlotTarget {
+                            text: &cl.text,
+                            font_size,
+                            bold: true,
+                            align: DWRITE_TEXT_ALIGNMENT_TRAILING,
+                            origin_x: pad_x + avail_w * 0.08,
+                            origin_y: row2_y,
+                            max_w: avail_w * 0.92,
+                            words: cur_wds,
+                            is_active: true,
+                            is_secondary: false,
+                            target_scale: 1.0,
+                            role_tag: 1,
+                        });
+                    }
+                } else {
+                    slot0_target = Some(SlotTarget {
+                        text: &track_label,
+                        font_size,
+                        bold: true,
+                        align: DWRITE_TEXT_ALIGNMENT_CENTER,
+                        origin_x: pad_x,
+                        origin_y: text_top,
+                        max_w: avail_w,
+                        words: None,
+                        is_active: false,
+                        is_secondary: false,
+                        target_scale: 1.0,
+                        role_tag: 1,
+                    });
+                    if let Some(ref nl) = next_line {
+                        slot1_target = Some(SlotTarget {
+                            text: &nl.text,
+                            font_size: sub_size,
+                            bold: false,
+                            align: DWRITE_TEXT_ALIGNMENT_CENTER,
+                            origin_x: pad_x,
+                            origin_y: text_top + font_size * 1.32,
+                            max_w: avail_w,
+                            words: None,
+                            is_active: false,
+                            is_secondary: true,
+                            target_scale: 1.0,
+                            role_tag: 2,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let anim0 = step_slot_animation(st, 0, slot0_target.as_ref(), doc_ver, effective_ms, now);
+    let anim1 = step_slot_animation(st, 1, slot1_target.as_ref(), doc_ver, effective_ms, now);
+    let animating_now = animating_hover || anim0 || anim1;
+
+    let slot_key = |idx: usize| -> u32 {
+        let a = &st.slot_anims[idx];
+        ((a.cur_alpha * 100.0).round() as u32)
+            ^ (((a.cur_scale * 200.0).round() as u32) << 8)
+            ^ (((a.cur_active_mix * 100.0).round() as u32) << 18)
+    };
+    let out_key = |idx: usize| -> u32 {
+        match st.slot_anims[idx].outgoing {
+            Some(ref o) => ((now - o.started).as_secs_f32() * 120.0).round() as u32 + 1,
+            None => 0,
+        }
+    };
 
     let layout_id = match cfg.desktop_layout {
         DesktopLayoutMode::Staggered => 0,
@@ -1017,7 +1648,10 @@ unsafe fn render_desktop(st: &mut DesktopWndState) {
         doc_ver,
         active_idx: active_idx.map_or(-1, |i| i as i32),
         in_interlude,
-        line_fade_q: (st.line_fade * 100.0).round() as u32,
+        slot0_anim_q: slot_key(0),
+        slot1_anim_q: slot_key(1),
+        slot0_out_q: out_key(0),
+        slot1_out_q: out_key(1),
         karaoke_tick,
         offset_preview: st.adjusting_offset_preview,
         track_label: track_label.clone(),
@@ -1036,22 +1670,16 @@ unsafe fn render_desktop(st: &mut DesktopWndState) {
     let rt = cast_d2d_dc_to_rt(&d2d_dc);
 
     let pause_dim = if state == PlaybackState::Paused { 0.72 } else { 1.0 };
-    let line_alpha = 0.25 + 0.75 * st.line_fade;
     let backdrop_alpha = match cfg.desktop_backdrop_mode {
         DesktopBackdropMode::Off => 0.0,
         DesktopBackdropMode::HoverOnly => bar_alpha,
         DesktopBackdropMode::Always => 1.0,
     };
-    let accent_alpha = (pause_dim * line_alpha).clamp(0.0, 1.0);
     brushes.pill_bg.SetOpacity(0.88 * bar_alpha);
     brushes.pill_border.SetOpacity(0.16 * bar_alpha);
     brushes.btn_bg.SetOpacity(0.08 * bar_alpha);
     brushes.btn_hover.SetOpacity(0.24 * bar_alpha);
     brushes.btn_fg.SetOpacity(0.96 * bar_alpha);
-    brushes.white.SetOpacity(0.98 * pause_dim * line_alpha);
-    brushes.accent.SetColor(&rgb_to_d2d(accent_rgb, accent_alpha));
-    brushes.sub.SetOpacity(0.92 * pause_dim * line_alpha);
-    brushes.preview.SetOpacity(0.82 * pause_dim * line_alpha);
 
     rt.SetDpi(dpi, dpi);
     rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -1245,131 +1873,20 @@ unsafe fn render_desktop(st: &mut DesktopWndState) {
         }
     }
 
-    let text_top = 42.0f32;
-    let slide_y = (1.0 - st.line_fade) * 7.0;
-    let outline_alpha = if backdrop_alpha > 0.35 { 0.56 } else { 0.72 };
-    let shadow_alpha = if backdrop_alpha > 0.35 { 0.72 } else { 1.0 } * pause_dim * line_alpha;
-    let pad_x = 18.0f32;
-    let avail_w = (dip_w - pad_x * 2.0).max(120.0);
-    let font_size = cfg.desktop_font_size.clamp(20.0, 48.0);
-    let sub_size = (font_size * 0.62).max(13.0);
-
+    let outline_alpha = if backdrop_alpha > 0.35 { 0.64 } else { 0.88 };
+    let shadow_alpha = if backdrop_alpha > 0.35 { 0.68 } else { 1.0 };
     let wb = brushes.white.clone();
     let ab = brushes.accent.clone();
-    let sb_fg = brushes.sub.clone();
-    let pb = brushes.preview.clone();
-    let so = brushes.shadow_outer.clone();
-    let si = brushes.shadow_inner.clone();
     let d2d_ref = d2d_factory.as_ref();
 
-    if is_instrumental {
-        let msg = format!("♪  {}  （纯音乐）", track_label);
-        draw_desktop_line_cached(
-            st, 0, &rt, &dw, d2d_ref, &msg, font_size * 0.88, true, DWRITE_TEXT_ALIGNMENT_CENTER,
-            pad_x, text_top + 10.0, avail_w, &wb, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, true, outline_alpha, shadow_alpha, scale,
-        );
-    } else if in_interlude {
-        let msg = format!("♪  {}", track_label);
-        draw_desktop_line_cached(
-            st, 0, &rt, &dw, d2d_ref, &msg, font_size * 0.88, true, DWRITE_TEXT_ALIGNMENT_CENTER,
-            pad_x, text_top + slide_y, avail_w, &pb, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, false, outline_alpha, shadow_alpha, scale,
-        );
-        if let Some(ref nl) = next_line {
-            draw_desktop_line_cached(
-                st, 1, &rt, &dw, d2d_ref, &nl.text, sub_size, false, DWRITE_TEXT_ALIGNMENT_CENTER,
-                pad_x, text_top + font_size * 1.32 + slide_y, avail_w, &pb, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, false, outline_alpha, shadow_alpha * 0.85, scale,
-            );
-        }
-    } else {
-        let sec_text = effective_cur
-            .as_ref()
-            .and_then(|l| format_secondary_line(l, &cfg))
-            .map(|s| s.replace('\n', "  /  "));
-
-        match cfg.desktop_layout {
-            DesktopLayoutMode::SingleLine => {
-                let primary = effective_cur.as_ref().map(|l| l.text.as_str()).unwrap_or(&track_label);
-                let wds = effective_cur.as_ref().filter(|_| cfg.enable_karaoke).map(|l| l.words.as_slice());
-                draw_desktop_line_cached(
-                    st, 0, &rt, &dw, d2d_ref, primary, font_size, true, DWRITE_TEXT_ALIGNMENT_CENTER,
-                    pad_x, text_top + 4.0 + slide_y, avail_w, &wb, &ab, accent_rgb, accent_alpha, &so, &si, wds, effective_ms, effective_cur.is_some(), outline_alpha, shadow_alpha, scale,
-                );
-            }
-            DesktopLayoutMode::Centered => {
-                let primary = effective_cur.as_ref().map(|l| l.text.as_str()).unwrap_or(&track_label);
-                let wds = effective_cur.as_ref().filter(|_| cfg.enable_karaoke).map(|l| l.words.as_slice());
-                draw_desktop_line_cached(
-                    st, 0, &rt, &dw, d2d_ref, primary, font_size, true, DWRITE_TEXT_ALIGNMENT_CENTER,
-                    pad_x, text_top + slide_y, avail_w, &wb, &ab, accent_rgb, accent_alpha, &so, &si, wds, effective_ms, effective_cur.is_some(), outline_alpha, shadow_alpha, scale,
-                );
-                if let Some(ref stxt) = sec_text {
-                    draw_desktop_line_cached(
-                        st, 1, &rt, &dw, d2d_ref, stxt, sub_size, false, DWRITE_TEXT_ALIGNMENT_CENTER,
-                        pad_x, text_top + font_size * 1.32 + slide_y, avail_w, &sb_fg, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, false, outline_alpha, shadow_alpha, scale,
-                    );
-                } else if let Some(ref nl) = next_line {
-                    draw_desktop_line_cached(
-                        st, 1, &rt, &dw, d2d_ref, &nl.text, sub_size, false, DWRITE_TEXT_ALIGNMENT_CENTER,
-                        pad_x, text_top + font_size * 1.32 + slide_y, avail_w, &pb, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, false, outline_alpha, shadow_alpha * 0.85, scale,
-                    );
-                }
-            }
-            DesktopLayoutMode::Staggered => {
-                if let Some(ref stxt) = sec_text {
-                    let primary = effective_cur.as_ref().map(|l| l.text.as_str()).unwrap_or(&track_label);
-                    let wds = effective_cur.as_ref().filter(|_| cfg.enable_karaoke).map(|l| l.words.as_slice());
-                    draw_desktop_line_cached(
-                        st, 0, &rt, &dw, d2d_ref, primary, font_size, true, DWRITE_TEXT_ALIGNMENT_CENTER,
-                        pad_x, text_top + slide_y, avail_w, &wb, &ab, accent_rgb, accent_alpha, &so, &si, wds, effective_ms, effective_cur.is_some(), outline_alpha, shadow_alpha, scale,
-                    );
-                    draw_desktop_line_cached(
-                        st, 1, &rt, &dw, d2d_ref, stxt, sub_size, false, DWRITE_TEXT_ALIGNMENT_CENTER,
-                        pad_x, text_top + font_size * 1.32 + slide_y, avail_w, &sb_fg, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, false, outline_alpha, shadow_alpha, scale,
-                    );
-                } else if let (Some(idx), Some(ref cl)) = (active_idx, &effective_cur) {
-                    let top_active = idx % 2 == 0;
-                    let row1_y = text_top;
-                    let row2_y = text_top + font_size * 1.28;
-                    let cur_wds = if cfg.enable_karaoke { Some(cl.words.as_slice()) } else { None };
-                    let stagger_sec = font_size * 0.78;
-                    if top_active {
-                        draw_desktop_line_cached(
-                            st, 0, &rt, &dw, d2d_ref, &cl.text, font_size, true, DWRITE_TEXT_ALIGNMENT_LEADING,
-                            pad_x, row1_y + slide_y, avail_w * 0.92, &wb, &ab, accent_rgb, accent_alpha, &so, &si, cur_wds, effective_ms, true, outline_alpha, shadow_alpha, scale,
-                        );
-                        if let Some(ref nl) = next_line {
-                            draw_desktop_line_cached(
-                                st, 1, &rt, &dw, d2d_ref, &nl.text, stagger_sec, false, DWRITE_TEXT_ALIGNMENT_TRAILING,
-                                pad_x + avail_w * 0.08, row2_y + slide_y, avail_w * 0.92, &pb, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, false, outline_alpha, shadow_alpha * 0.9, scale,
-                            );
-                        }
-                    } else {
-                        if let Some(ref nl) = next_line {
-                            draw_desktop_line_cached(
-                                st, 1, &rt, &dw, d2d_ref, &nl.text, stagger_sec, false, DWRITE_TEXT_ALIGNMENT_LEADING,
-                                pad_x, row1_y + slide_y, avail_w * 0.92, &pb, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, false, outline_alpha, shadow_alpha * 0.9, scale,
-                            );
-                        }
-                        draw_desktop_line_cached(
-                            st, 0, &rt, &dw, d2d_ref, &cl.text, font_size, true, DWRITE_TEXT_ALIGNMENT_TRAILING,
-                            pad_x + avail_w * 0.08, row2_y + slide_y, avail_w * 0.92, &wb, &ab, accent_rgb, accent_alpha, &so, &si, cur_wds, effective_ms, true, outline_alpha, shadow_alpha, scale,
-                        );
-                    }
-                } else {
-                    draw_desktop_line_cached(
-                        st, 0, &rt, &dw, d2d_ref, &track_label, font_size, true, DWRITE_TEXT_ALIGNMENT_CENTER,
-                        pad_x, text_top + slide_y, avail_w, &wb, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, false, outline_alpha, shadow_alpha, scale,
-                    );
-                    if let Some(ref nl) = next_line {
-                        draw_desktop_line_cached(
-                            st, 1, &rt, &dw, d2d_ref, &nl.text, sub_size, false, DWRITE_TEXT_ALIGNMENT_CENTER,
-                            pad_x, text_top + font_size * 1.32 + slide_y, avail_w, &pb, &ab, accent_rgb, accent_alpha, &so, &si, None, effective_ms, false, outline_alpha, shadow_alpha * 0.85, scale,
-                        );
-                    }
-                }
-            }
-        }
-    }
+    render_slot_animated(
+        st, 0, slot0_target.as_ref(), &rt, &dw, d2d_ref, &wb, &ab, accent_rgb,
+        pause_dim, outline_alpha, shadow_alpha, effective_ms, now,
+    );
+    render_slot_animated(
+        st, 1, slot1_target.as_ref(), &rt, &dw, d2d_ref, &wb, &ab, accent_rgb,
+        pause_dim, outline_alpha, shadow_alpha * 0.90, effective_ms, now,
+    );
 
     let hr_end = rt.EndDraw(None, None);
     let hr_present = swap_chain.Present(0, DXGI_PRESENT(0));
@@ -1400,9 +1917,13 @@ unsafe fn schedule_desktop_timer(
     st.is_animating = animating_now;
     st.hi_res_timer.set_active(need_high_freq);
     if need_high_freq {
-        let interval_ms = match perf_mode {
-            PerfMode::Eco => 22,
-            PerfMode::Balanced | PerfMode::Ultra => 16,
+        let interval_ms = if animating_now {
+            16
+        } else {
+            match perf_mode {
+                PerfMode::Eco => 20,
+                PerfMode::Balanced | PerfMode::Ultra => 16,
+            }
         };
         let _ = SetTimer(Some(st.hwnd), TIMER_TICK_ID, interval_ms, None);
     } else if state == PlaybackState::Playing {

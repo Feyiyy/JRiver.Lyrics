@@ -53,7 +53,67 @@ pub fn rgb_to_d2d(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a: alpha }
 }
 
-/// Build a vertical subtle highlight gradient brush for sung desktop lyrics (+28% white top -> accent bottom).
+pub fn lerp_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let k = t.clamp(0.0, 1.0);
+    let ar = ((a >> 16) & 0xFF) as f32;
+    let ag = ((a >> 8) & 0xFF) as f32;
+    let ab = (a & 0xFF) as f32;
+    let br = ((b >> 16) & 0xFF) as f32;
+    let bg = ((b >> 8) & 0xFF) as f32;
+    let bb = (b & 0xFF) as f32;
+    let r = (ar + (br - ar) * k).round().clamp(0.0, 255.0) as u32;
+    let g = (ag + (bg - ag) * k).round().clamp(0.0, 255.0) as u32;
+    let bl = (ab + (bb - ab) * k).round().clamp(0.0, 255.0) as u32;
+    (r << 16) | (g << 8) | bl
+}
+
+/// Harmonize raw cover/preset RGB so desktop lyrics stay vivid, bright, and never harsh neon.
+pub fn harmonize_desktop_accent(rgb: u32) -> u32 {
+    let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+    let b = (rgb & 0xFF) as f32 / 255.0;
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let delta = max_c - min_c;
+    if delta < 0.03 {
+        return if max_c > 0.72 { 0xF3F7FF } else { 0x8BE9FD };
+    }
+    let mut hue = if (max_c - r).abs() < 1e-5 {
+        ((g - b) / delta) % 6.0
+    } else if (max_c - g).abs() < 1e-5 {
+        ((b - r) / delta) + 2.0
+    } else {
+        ((r - g) / delta) + 4.0
+    };
+    if hue < 0.0 {
+        hue += 6.0;
+    }
+    let sat = (if max_c > 0.001 { delta / max_c } else { 0.0 }).clamp(0.30, 0.68);
+    let val = max_c.clamp(0.78, 0.94);
+
+    let c = val * sat;
+    let x = c * (1.0 - ((hue % 2.0) - 1.0).abs());
+    let m = val - c;
+    let (rr, gg, bb) = if hue < 1.0 {
+        (c, x, 0.0)
+    } else if hue < 2.0 {
+        (x, c, 0.0)
+    } else if hue < 3.0 {
+        (0.0, c, x)
+    } else if hue < 4.0 {
+        (0.0, x, c)
+    } else if hue < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let out_r = ((rr + m).clamp(0.0, 1.0) * 255.0).round() as u32;
+    let out_g = ((gg + m).clamp(0.0, 1.0) * 255.0).round() as u32;
+    let out_b = ((bb + m).clamp(0.0, 1.0) * 255.0).round() as u32;
+    (out_r << 16) | (out_g << 8) | out_b
+}
+
+/// Build a lush 3-stop vertical pearl gradient brush for sung desktop lyrics.
 pub unsafe fn create_vertical_accent_brush(
     rt: &ID2D1RenderTarget,
     accent_rgb: u32,
@@ -61,16 +121,13 @@ pub unsafe fn create_vertical_accent_brush(
     bot_y: f32,
     alpha: f32,
 ) -> Option<ID2D1LinearGradientBrush> {
-    let base = rgb_to_d2d(accent_rgb, alpha);
-    let top_color = D2D1_COLOR_F {
-        r: (base.r + (1.0 - base.r) * 0.28).clamp(0.0, 1.0),
-        g: (base.g + (1.0 - base.g) * 0.28).clamp(0.0, 1.0),
-        b: (base.b + (1.0 - base.b) * 0.28).clamp(0.0, 1.0),
-        a: alpha,
-    };
+    let mid_rgb = harmonize_desktop_accent(accent_rgb);
+    let top_rgb = lerp_rgb(mid_rgb, 0xFFFFFF, 0.36);
+    let bot_rgb = lerp_rgb(mid_rgb, 0x101828, 0.14);
     let stops = [
-        D2D1_GRADIENT_STOP { position: 0.0, color: top_color },
-        D2D1_GRADIENT_STOP { position: 1.0, color: base },
+        D2D1_GRADIENT_STOP { position: 0.0, color: rgb_to_d2d(top_rgb, alpha) },
+        D2D1_GRADIENT_STOP { position: 0.54, color: rgb_to_d2d(mid_rgb, alpha) },
+        D2D1_GRADIENT_STOP { position: 1.0, color: rgb_to_d2d(bot_rgb, alpha) },
     ];
     let stop_col = rt
         .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
@@ -494,9 +551,11 @@ pub unsafe fn build_pure_outer_stroke(
     outer.cast::<ID2D1Geometry>().ok()
 }
 
-/// Draw downward shadow + crisp pure-outer vector halo without bleeding under translucent glyphs.
+/// Draw a solid-glyph soft drop shadow + strictly centered pure-outer vector border.
+/// Never shifts the hollow `outer_halo` downward (which previously created double-wireframe artifacts).
 pub unsafe fn draw_text_vector_halo(
     rt: &ID2D1RenderTarget,
+    solid_geo: Option<&ID2D1Geometry>,
     outer_halo: &ID2D1Geometry,
     origin: windows_numerics::Vector2,
     outline_brush: &ID2D1SolidColorBrush,
@@ -506,28 +565,38 @@ pub unsafe fn draw_text_vector_halo(
 ) {
     let mut saved = windows_numerics::Matrix3x2::default();
     rt.GetTransform(&mut saved);
+    let fade_sq = (shadow_alpha * shadow_alpha).clamp(0.0, 1.0);
 
-    shadow_brush.SetOpacity((0.38 * shadow_alpha).clamp(0.0, 1.0));
-    rt.SetTransform(&windows_numerics::Matrix3x2 {
-        M11: 1.0,
-        M12: 0.0,
-        M21: 0.0,
-        M22: 1.0,
-        M31: origin.X,
-        M32: origin.Y + 2.2,
-    });
-    rt.FillGeometry(outer_halo, shadow_brush, None);
+    // 1) Solid downward soft drop shadow (square fade prevents inner ghosting during crossfades)
+    if let Some(geo) = solid_geo {
+        if fade_sq > 0.01 {
+            shadow_brush.SetOpacity((0.34 * fade_sq).clamp(0.0, 1.0));
+            rt.SetTransform(&windows_numerics::Matrix3x2 {
+                M11: saved.M11,
+                M12: saved.M12,
+                M21: saved.M21,
+                M22: saved.M22,
+                M31: saved.M31 + origin.X * saved.M11 + (origin.Y + 1.8) * saved.M21,
+                M32: saved.M32 + origin.X * saved.M12 + (origin.Y + 1.8) * saved.M22,
+            });
+            rt.FillGeometry(geo, shadow_brush, None);
+        }
+    }
 
-    outline_brush.SetOpacity((outline_alpha * shadow_alpha).clamp(0.0, 1.0));
-    rt.SetTransform(&windows_numerics::Matrix3x2 {
-        M11: 1.0,
-        M12: 0.0,
-        M21: 0.0,
-        M22: 1.0,
-        M31: origin.X,
-        M32: origin.Y,
-    });
-    rt.FillGeometry(outer_halo, outline_brush, None);
+    // 2) Crisp pure-outer vector border strictly aligned to glyph origin (no inner bleed)
+    let rim_op = (outline_alpha * (0.25 + 0.75 * shadow_alpha)).clamp(0.0, 1.0);
+    if rim_op > 0.01 {
+        outline_brush.SetOpacity(rim_op);
+        rt.SetTransform(&windows_numerics::Matrix3x2 {
+            M11: saved.M11,
+            M12: saved.M12,
+            M21: saved.M21,
+            M22: saved.M22,
+            M31: saved.M31 + origin.X * saved.M11 + origin.Y * saved.M21,
+            M32: saved.M32 + origin.X * saved.M12 + origin.Y * saved.M22,
+        });
+        rt.FillGeometry(outer_halo, outline_brush, None);
+    }
 
     rt.SetTransform(&saved);
 }
@@ -615,7 +684,7 @@ pub unsafe fn draw_soft_shadow_layout(
     );
 }
 
-unsafe fn draw_feathered_strip(
+unsafe fn draw_gradient_sweep_strip(
     rt: &ID2D1RenderTarget,
     layout: &IDWriteTextLayout,
     origin: windows_numerics::Vector2,
@@ -623,26 +692,23 @@ unsafe fn draw_feathered_strip(
     f1: f32,
     y_top: f32,
     y_bot: f32,
-    alpha_left: f32,
-    alpha_right: f32,
-    brush: &ID2D1Brush,
+    sung_rgb: u32,
+    unsung_rgb: u32,
+    alpha: f32,
 ) -> bool {
+    let sung_harm = harmonize_desktop_accent(sung_rgb);
+    let crest_rgb = lerp_rgb(sung_harm, 0xFFFFFF, 0.34);
     let stops = [
-        D2D1_GRADIENT_STOP {
-            position: 0.0,
-            color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: alpha_left },
-        },
-        D2D1_GRADIENT_STOP {
-            position: 1.0,
-            color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: alpha_right },
-        },
+        D2D1_GRADIENT_STOP { position: 0.0, color: rgb_to_d2d(sung_harm, alpha) },
+        D2D1_GRADIENT_STOP { position: 0.36, color: rgb_to_d2d(crest_rgb, alpha) },
+        D2D1_GRADIENT_STOP { position: 1.0, color: rgb_to_d2d(unsung_rgb, alpha) },
     ];
     let Ok(stop_col) =
         rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
     else {
         return false;
     };
-    let Ok(mask_grad) = rt.CreateLinearGradientBrush(
+    let Ok(grad) = rt.CreateLinearGradientBrush(
         &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
             startPoint: windows_numerics::Vector2 { X: f0, Y: y_top },
             endPoint: windows_numerics::Vector2 { X: f1, Y: y_top },
@@ -652,54 +718,29 @@ unsafe fn draw_feathered_strip(
     ) else {
         return false;
     };
-    let Ok(mask_brush) = mask_grad.cast::<ID2D1Brush>() else {
+    let Ok(grad_brush) = grad.cast::<ID2D1Brush>() else {
         return false;
     };
-    let Ok(layer) = rt.CreateLayer(None) else {
-        return false;
-    };
-    let bounds = D2D_RECT_F {
-        left: f0,
-        top: y_top,
-        right: f1,
-        bottom: y_bot,
-    };
-    let params = D2D1_LAYER_PARAMETERS {
-        contentBounds: bounds,
-        geometricMask: std::mem::ManuallyDrop::new(None),
-        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-        maskTransform: windows_numerics::Matrix3x2 {
-            M11: 1.0,
-            M12: 0.0,
-            M21: 0.0,
-            M22: 1.0,
-            M31: 0.0,
-            M32: 0.0,
-        },
-        opacity: 1.0,
-        opacityBrush: std::mem::ManuallyDrop::new(Some(mask_brush)),
-        layerOptions: D2D1_LAYER_OPTIONS_NONE,
-    };
-    rt.PushLayer(&params, &layer);
-    rt.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-    rt.PopLayer();
-    // Explicitly drop the ManuallyDrop<Option<ID2D1Brush>> inside params
-    std::mem::ManuallyDrop::into_inner(params.opacityBrush);
-    std::mem::ManuallyDrop::into_inner(params.geometricMask);
+    let clip = D2D_RECT_F { left: f0, top: y_top, right: f1, bottom: y_bot };
+    rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+    rt.DrawTextLayout(origin, layout, &grad_brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    rt.PopAxisAlignedClip();
     true
 }
 
-/// Draw `layout` with a 14px soft feathered karaoke sweep frontier (no hard seam or double-blend).
+/// Draw `layout` with a smooth 22px luminous horizontal gradient karaoke sweep (zero layer seam).
 pub unsafe fn draw_karaoke_layout(
     rt: &ID2D1RenderTarget,
     layout: &IDWriteTextLayout,
     origin: windows_numerics::Vector2,
     base_brush: &ID2D1Brush,
     accent_brush: &ID2D1Brush,
+    sung_rgb: u32,
+    unsung_rgb: u32,
+    line_alpha: f32,
     words: &[crate::types::WordSpan],
     effective_ms: i64,
     soft_shadow: Option<(f32, &ID2D1SolidColorBrush, &ID2D1SolidColorBrush)>,
-    dpi_scale: f32,
 ) {
     if let Some((sa, outer, inner)) = soft_shadow {
         draw_soft_shadow_layout(rt, layout, origin, sa, outer, inner);
@@ -821,8 +862,7 @@ pub unsafe fn draw_karaoke_layout(
             rt.DrawTextLayout(origin, layout, base_brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             rt.PopAxisAlignedClip();
         } else {
-            let px_scale = dpi_scale.max(1.0);
-            let raw_split = compute_split_x(
+            let split_x = compute_split_x(
                 layout,
                 origin,
                 cur_y,
@@ -830,8 +870,7 @@ pub unsafe fn draw_karaoke_layout(
                 full_utf16_len,
                 active_word,
             );
-            let split_x = (raw_split * px_scale).round() / px_scale;
-            let feather_half = 7.0f32;
+            let feather_half = 11.0f32;
             let f0 = (split_x - feather_half).max(x_left);
             let f1 = (split_x + feather_half).min(x_right);
 
@@ -858,9 +897,18 @@ pub unsafe fn draw_karaoke_layout(
                     rt.DrawTextLayout(origin, layout, base_brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                     rt.PopAxisAlignedClip();
                 }
-                let ok_accent = draw_feathered_strip(rt, layout, origin, f0, f1, y_top, y_bot, 1.0, 0.0, accent_brush);
-                let ok_base = draw_feathered_strip(rt, layout, origin, f0, f1, y_top, y_bot, 0.0, 1.0, base_brush);
-                if !ok_accent || !ok_base {
+                if !draw_gradient_sweep_strip(
+                    rt,
+                    layout,
+                    origin,
+                    f0,
+                    f1,
+                    y_top,
+                    y_bot,
+                    sung_rgb,
+                    unsung_rgb,
+                    line_alpha,
+                ) {
                     if split_x > f0 {
                         let c = D2D_RECT_F { left: f0, top: y_top, right: split_x, bottom: y_bot };
                         rt.PushAxisAlignedClip(&c, D2D1_ANTIALIAS_MODE_ALIASED);
@@ -1024,8 +1072,10 @@ unsafe fn load_cover_assets_inner(path: &str) -> Option<CoverAssets> {
 }
 
 fn extract_vivid_accent(pbgra: &[u8]) -> u32 {
-    let mut best_score = 0.0f32;
-    let mut best_rgb = 0x5CE1E6u32;
+    let mut bucket_w = [0.0f32; 12];
+    let mut bucket_r = [0.0f32; 12];
+    let mut bucket_g = [0.0f32; 12];
+    let mut bucket_b = [0.0f32; 12];
 
     for px in pbgra.chunks_exact(4) {
         let b = px[0] as f32 / 255.0;
@@ -1036,22 +1086,43 @@ fn extract_vivid_accent(pbgra: &[u8]) -> u32 {
         let delta = max_c - min_c;
         let sat = if max_c > 0.001 { delta / max_c } else { 0.0 };
         let val = max_c;
-        if val < 0.18 || sat < 0.15 {
+        if val < 0.20 || sat < 0.16 || delta < 1e-4 {
             continue;
         }
-        // Favor saturated, moderately bright hues
-        let score = sat * sat * (1.0 - (val - 0.65).abs() * 0.6);
-        if score > best_score {
-            best_score = score;
-            // Lift value so text stays crisp on dark backdrop
-            let lift = if val < 0.78 { 0.82 / val } else { 1.0 };
-            let rr = ((r * lift).clamp(0.0, 1.0) * 255.0).round() as u32;
-            let gg = ((g * lift).clamp(0.0, 1.0) * 255.0).round() as u32;
-            let bb = ((b * lift).clamp(0.0, 1.0) * 255.0).round() as u32;
-            best_rgb = (rr << 16) | (gg << 8) | bb;
+        let mut hue = if (max_c - r).abs() < 1e-5 {
+            ((g - b) / delta) % 6.0
+        } else if (max_c - g).abs() < 1e-5 {
+            ((b - r) / delta) + 2.0
+        } else {
+            ((r - g) / delta) + 4.0
+        };
+        if hue < 0.0 {
+            hue += 6.0;
+        }
+        let idx = ((hue * 2.0).floor() as usize).min(11);
+        let weight = sat * (1.0 - (val - 0.62).abs() * 0.55).max(0.2);
+        bucket_w[idx] += weight;
+        bucket_r[idx] += r * weight;
+        bucket_g[idx] += g * weight;
+        bucket_b[idx] += b * weight;
+    }
+
+    let mut best_idx = None;
+    let mut best_w = 0.0f32;
+    for i in 0..12 {
+        if bucket_w[i] > best_w {
+            best_w = bucket_w[i];
+            best_idx = Some(i);
         }
     }
-    best_rgb
+    if let Some(i) = best_idx {
+        let rr = ((bucket_r[i] / bucket_w[i]).clamp(0.0, 1.0) * 255.0).round() as u32;
+        let gg = ((bucket_g[i] / bucket_w[i]).clamp(0.0, 1.0) * 255.0).round() as u32;
+        let bb = ((bucket_b[i] / bucket_w[i]).clamp(0.0, 1.0) * 255.0).round() as u32;
+        harmonize_desktop_accent((rr << 16) | (gg << 8) | bb)
+    } else {
+        0x5CE1E6u32
+    }
 }
 
 fn box_blur_rgba(buf: &mut [u8], w: usize, h: usize, radius: usize) {
@@ -1549,5 +1620,18 @@ mod tests {
             }
             CoUninitialize();
         }
+    }
+
+    #[test]
+    fn test_harmonize_desktop_accent_softens_neon_and_dark() {
+        let neon_green = harmonize_desktop_accent(0x00FF66);
+        let r = (neon_green >> 16) & 0xFF;
+        let g = (neon_green >> 8) & 0xFF;
+        let b = neon_green & 0xFF;
+        assert!(g > r && g > b);
+        assert!(r >= 60, "harmonized color should not be clipping 0% min channel: {:#08X}", neon_green);
+
+        let dark_teal = harmonize_desktop_accent(0x052828);
+        assert!(((dark_teal >> 8) & 0xFF) >= 180, "dark accent should be lifted: {:#08X}", dark_teal);
     }
 }
