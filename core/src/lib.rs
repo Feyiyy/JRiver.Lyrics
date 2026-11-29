@@ -55,6 +55,8 @@ pub unsafe extern "C" fn jl_destroy(handle: *mut EngineHandle) {
         let mut g = eng.core.lock().unwrap();
         let d = g.desktop_hwnd;
         g.host_hwnd = 0;
+        g.track_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        g.search_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         g.smtc.shutdown();
         d
     };

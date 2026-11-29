@@ -6,7 +6,8 @@ use std::ffi::c_void;
 use std::fs;
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 use windows::core::{w, HSTRING};
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Media::{
@@ -97,6 +98,7 @@ struct CoverJob {
 pub struct SmtcBridge {
     hwnd_val: Arc<AtomicIsize>,
     tx: Option<Sender<SmtcMsg>>,
+    done: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl SmtcBridge {
@@ -104,16 +106,19 @@ impl SmtcBridge {
         let (tx, rx) = channel::<SmtcMsg>();
         let hwnd_val = Arc::new(AtomicIsize::new(0));
         let hwnd_bg = Arc::clone(&hwnd_val);
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let done_bg = Arc::clone(&done);
 
         let _ = std::thread::Builder::new()
             .name("jriver-lyrics-smtc".to_string())
             .spawn(move || {
-                run_smtc_loop(host_hwnd, initial_enabled, hwnd_bg, rx);
+                run_smtc_loop(host_hwnd, initial_enabled, hwnd_bg, rx, done_bg);
             });
 
         Self {
             hwnd_val,
             tx: Some(tx),
+            done,
         }
     }
 
@@ -160,6 +165,9 @@ impl SmtcBridge {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(SmtcMsg::Shutdown);
             self.post_wake();
+            let (lock, cvar) = &*self.done;
+            let guard = lock.lock().unwrap();
+            let _ = cvar.wait_timeout_while(guard, Duration::from_millis(400), |finished| !*finished);
         }
     }
 }
@@ -542,7 +550,20 @@ fn run_smtc_loop(
     initial_enabled: bool,
     hwnd_val: Arc<AtomicIsize>,
     rx: Receiver<SmtcMsg>,
+    done: Arc<(Mutex<bool>, Condvar)>,
 ) {
+    struct DoneGuard(Arc<(Mutex<bool>, Condvar)>);
+    impl Drop for DoneGuard {
+        fn drop(&mut self) {
+            let (lock, cvar) = &*self.0;
+            if let Ok(mut g) = lock.lock() {
+                *g = true;
+                cvar.notify_all();
+            }
+        }
+    }
+    let _done_guard = DoneGuard(done);
+
     unsafe {
         let _ = RoInitialize(RO_INIT_SINGLETHREADED);
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
@@ -581,7 +602,7 @@ fn run_smtc_loop(
         let gen_bg = Arc::clone(&cover_gen);
         let hwnd_raw = hwnd.0 as isize;
 
-        let _ = std::thread::Builder::new()
+        let cover_join = std::thread::Builder::new()
             .name("jriver-lyrics-smtc-cover".to_string())
             .spawn(move || {
                 let _ = RoInitialize(RO_INIT_MULTITHREADED);
@@ -618,7 +639,8 @@ fn run_smtc_loop(
                     }
                 }
                 RoUninitialize();
-            });
+            })
+            .ok();
 
         let state = Box::new(SmtcLoopState {
             enabled: initial_enabled,
@@ -640,6 +662,9 @@ fn run_smtc_loop(
             DispatchMessageW(&msg);
         }
 
+        if let Some(j) = cover_join {
+            let _ = j.join();
+        }
         RoUninitialize();
     }
 }

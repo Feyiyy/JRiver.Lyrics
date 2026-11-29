@@ -982,6 +982,7 @@ namespace JRiver.Lyrics
         private bool _loggedFirstTrack = false;
         private bool _loggedComFallback = false;
         private bool _triedRotFallback = false;
+        private bool _shuttingDown = false;
 
         private IAmllHost _embeddedHost;
         private Panel _embeddedPlaceholder;
@@ -1258,12 +1259,13 @@ namespace JRiver.Lyrics
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
-            ReconcileActiveHosts();
+            if (!_shuttingDown) ReconcileActiveHosts();
         }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            if (_shuttingDown) return;
             if (_engine != IntPtr.Zero)
             {
                 NativeMethods.jl_resize(_engine, Math.Max(1, this.ClientSize.Width), Math.Max(1, this.ClientSize.Height));
@@ -1271,9 +1273,15 @@ namespace JRiver.Lyrics
             ReconcileActiveHosts();
         }
 
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            ShutdownPlugin("OnHandleDestroyed");
+            base.OnHandleDestroyed(e);
+        }
+
         private void EnsureEmbeddedWebHost()
         {
-            if (_embeddedHost != null) return;
+            if (_shuttingDown || _embeddedHost != null) return;
             _embeddedHost = CreateAmllHost(this);
             _hosts.Add(_embeddedHost);
         }
@@ -1290,6 +1298,7 @@ namespace JRiver.Lyrics
 
         private void ReconcileActiveHosts()
         {
+            if (_shuttingDown || this.IsDisposed) return;
             try
             {
                 bool popupActive = _popupForm != null
@@ -1690,6 +1699,7 @@ namespace JRiver.Lyrics
 
         private void OnSyncTimerTick(object sender, EventArgs e)
         {
+            if (_shuttingDown || this.IsDisposed) return;
             if (_mc == null && !_triedRotFallback)
             {
                 _triedRotFallback = true;
@@ -2341,28 +2351,22 @@ namespace JRiver.Lyrics
             return (dict.TryGetValue(key, out val) && long.TryParse(val, out n)) ? n : def;
         }
 
-        protected override void Dispose(bool disposing)
+        private void ShutdownPlugin(string reason)
         {
-            if (disposing)
+            if (_shuttingDown) return;
+            _shuttingDown = true;
+            PluginLog.Write("ShutdownPlugin(" + reason + ") start");
+            try
             {
-                if (_trayIcon != null)
-                {
-                    _trayIcon.Visible = false;
-                }
-                if (_popupForm != null && !_popupForm.IsDisposed)
-                {
-                    try { _popupForm.Hide(); } catch { }
-                }
-                if (_engine != IntPtr.Zero)
-                {
-                    NativeMethods.jl_destroy(_engine);
-                    _engine = IntPtr.Zero;
-                }
                 if (_syncTimer != null)
                 {
                     _syncTimer.Stop();
                     _syncTimer.Dispose();
                     _syncTimer = null;
+                }
+                if (_trayIcon != null)
+                {
+                    _trayIcon.Visible = false;
                 }
                 if (_hotkeysRegistered && this.IsHandleCreated)
                 {
@@ -2381,8 +2385,12 @@ namespace JRiver.Lyrics
                     try
                     {
                         _popupForm.AllowRealClose = true;
-                        _popupForm.Close();
-                        _popupForm.Dispose();
+                        if (!_popupForm.IsDisposed)
+                        {
+                            _popupForm.Hide();
+                            _popupForm.Close();
+                            _popupForm.Dispose();
+                        }
                     }
                     catch
                     {
@@ -2391,29 +2399,57 @@ namespace JRiver.Lyrics
                 }
                 if (_embeddedHost != null)
                 {
-                    _embeddedHost.Dispose();
+                    try { _embeddedHost.Dispose(); } catch { }
                     _embeddedHost = null;
                 }
                 _hosts.Clear();
+                if (_engine != IntPtr.Zero)
+                {
+                    try { NativeMethods.jl_destroy(_engine); } catch { }
+                    _engine = IntPtr.Zero;
+                }
                 if (_trayIcon != null)
                 {
-                    _trayIcon.Dispose();
+                    try { _trayIcon.Dispose(); } catch { }
                     _trayIcon = null;
                 }
                 if (_trayMenu != null)
                 {
-                    _trayMenu.Dispose();
+                    try { _trayMenu.Dispose(); } catch { }
                     _trayMenu = null;
                 }
                 if (_trayIconHandle != IntPtr.Zero)
                 {
-                    NativeMethods.DestroyIcon(_trayIconHandle);
+                    try { NativeMethods.DestroyIcon(_trayIconHandle); } catch { }
                     _trayIconHandle = IntPtr.Zero;
                 }
                 if (_mc != null)
                 {
+                    try
+                    {
+                        if (Marshal.IsComObject(_mc))
+                        {
+                            Marshal.FinalReleaseComObject(_mc);
+                        }
+                    }
+                    catch
+                    {
+                    }
                     _mc = null;
                 }
+                PluginLog.Write("ShutdownPlugin(" + reason + ") complete");
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write("ShutdownPlugin(" + reason + ") exception: " + ex);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                ShutdownPlugin("Dispose");
             }
             base.Dispose(disposing);
         }
