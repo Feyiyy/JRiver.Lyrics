@@ -51,6 +51,7 @@ interface UiConfig {
   perfLabel: string;
   autoT2s: boolean;
   smtcEnabled: boolean;
+  pluginEnabled: boolean;
   standaloneTopmost: boolean;
   showControlBar: boolean;
   autoSaveLrc: boolean;
@@ -212,7 +213,7 @@ function paintProgress(now: number) {
 }
 
 function canRenderNow(): boolean {
-  return isVisible && !document.hidden && isIntersecting;
+  return pluginEnabled && isVisible && !document.hidden && isIntersecting;
 }
 
 function perfFrameMinIntervalMs(): number {
@@ -322,6 +323,9 @@ const elBtnDesktop = document.getElementById("btn-desktop")!;
 const elBtnUnlock = document.getElementById("btn-unlock")!;
 const elBtnSec = document.getElementById("btn-sec")!;
 const elCtrlBar = document.getElementById("control-bar")!;
+const elBtnPower = document.getElementById("btn-power")!;
+const elBtnResumePlugin = document.getElementById("btn-resume-plugin")!;
+let pluginEnabled = true;
 
 function applySnapshot(s: SnapshotMsg) {
   lastTrackTitle = s.title || "";
@@ -379,6 +383,15 @@ function applySnapshot(s: SnapshotMsg) {
   paintProgress(performance.now() + 999);
 
   const cfg = s.cfg;
+  pluginEnabled = cfg.pluginEnabled !== false;
+  document.body.classList.toggle("plugin-paused", !pluginEnabled);
+  elBtnPower.classList.toggle("active", pluginEnabled);
+  elBtnPower.classList.toggle("off", !pluginEnabled);
+  elBtnPower.title = pluginEnabled ? "总开关：点击暂停插件功能" : "总开关：点击恢复插件功能";
+  if (!pluginEnabled) {
+    elSub.textContent = "插件功能已暂停 · 可随时点击电源按钮恢复";
+  }
+
   perfMode = cfg.perfMode || "Eco";
   document.body.classList.toggle("perf-eco", perfMode === "Eco");
   document.body.classList.toggle("perf-balanced", perfMode === "Balanced");
@@ -388,14 +401,14 @@ function applySnapshot(s: SnapshotMsg) {
   const fontDelta = (cfg.panelFontSize || 18) - 18;
   lyricHost.style.setProperty("--amll-lp-font-size", `clamp(24px, calc(4.3vh + ${fontDelta}px), 54px)`);
   elBtnSec.textContent = cfg.secondaryLabel || "智能译文";
-  elBtnDesktop.classList.toggle("active", cfg.desktopEnabled);
-  elBtnUnlock.classList.toggle("hidden", !(cfg.desktopEnabled && cfg.desktopLocked));
-  elCtrlBar.classList.toggle("hidden", !cfg.showControlBar);
+  elBtnDesktop.classList.toggle("active", pluginEnabled && cfg.desktopEnabled);
+  elBtnUnlock.classList.toggle("hidden", !(pluginEnabled && cfg.desktopEnabled && cfg.desktopLocked));
+  elCtrlBar.classList.toggle("hidden", !pluginEnabled || !cfg.showControlBar);
 
   const prevDynActive = dynamicBgOn && !!background;
   dynamicBgOn = !!cfg.amllDynamicBg;
   exportWordTags = !!cfg.exportWordTags;
-  const wantWebGlBg = dynamicBgOn && perfMode !== "Eco";
+  const wantWebGlBg = pluginEnabled && dynamicBgOn && perfMode !== "Eco";
   if (wantWebGlBg) {
     const bg = ensureBackground();
     bgHost.style.display = "block";
@@ -421,6 +434,7 @@ function applySnapshot(s: SnapshotMsg) {
   player.setEnableSpring?.(cfg.amllSpring);
   player.setEnableScale?.(cfg.amllScale);
 
+  (document.getElementById("chk-plugin-enabled") as HTMLInputElement).checked = pluginEnabled;
   (document.getElementById("chk-bg") as HTMLInputElement).checked = cfg.amllDynamicBg;
   (document.getElementById("chk-spring") as HTMLInputElement).checked = cfg.amllSpring;
   (document.getElementById("chk-blur") as HTMLInputElement).checked = cfg.amllBlur;
@@ -452,9 +466,16 @@ function applySnapshot(s: SnapshotMsg) {
 
   const docKey = docKeyNext;
   const hasLines = !s.isInstrumental && Array.isArray(s.lines) && s.lines.length > 0;
-  background?.setHasLyric?.(hasLines);
+  background?.setHasLyric?.(pluginEnabled && hasLines);
 
-  if (s.isInstrumental) {
+  if (!pluginEnabled) {
+    elEmpty.classList.remove("hidden");
+    elEmptyMsg.textContent = "插件功能已暂停";
+    elEmptySub.textContent = "歌词匹配、桌面歌词、动态背景与 SMTC 广播已停止";
+    elBtnResumePlugin.classList.remove("hidden");
+    lyricHost.classList.add("hidden");
+  } else if (s.isInstrumental) {
+    elBtnResumePlugin.classList.add("hidden");
     elEmpty.classList.remove("hidden");
     elEmptyMsg.textContent = "♪ 纯音乐，请欣赏 ♪";
     elEmptySub.textContent = s.title || "";
@@ -465,6 +486,7 @@ function applySnapshot(s: SnapshotMsg) {
       player.update?.(0);
     }
   } else if (!hasLines) {
+    elBtnResumePlugin.classList.add("hidden");
     elEmpty.classList.remove("hidden");
     lyricHost.classList.add("hidden");
     elEmptyMsg.textContent = s.isLoading
@@ -472,13 +494,14 @@ function applySnapshot(s: SnapshotMsg) {
       : s.title
         ? "暂未匹配到歌词"
         : "等待 JRiver 播放曲目...";
-    elEmptySub.textContent = "点击右上角「换歌词」可手动匹配或导入本地 .lrc / .ttml";
+    elEmptySub.textContent = "点击右上角「搜词」可在线多源匹配或导入本地 .lrc / .ttml";
     if (docKey !== lastDocKey) {
       lastDocKey = docKey;
       player.setLyricLines?.([], 0);
       player.update?.(0);
     }
   } else {
+    elBtnResumePlugin.classList.add("hidden");
     elEmpty.classList.add("hidden");
     lyricHost.classList.remove("hidden");
     if (docKey !== lastDocKey) {
@@ -555,6 +578,8 @@ function openSearchDrawer() {
   }
 }
 
+document.getElementById("btn-power")!.onclick = () => post({ action: "toggle_plugin_enabled" });
+document.getElementById("btn-resume-plugin")!.onclick = () => post({ action: "set_plugin_enabled", enabled: true });
 document.getElementById("btn-search")!.onclick = openSearchDrawer;
 document.getElementById("btn-close-search")!.onclick = () => elSearchDrawer.classList.add("hidden");
 document.getElementById("btn-settings")!.onclick = () => {
@@ -677,6 +702,7 @@ document.getElementById("btn-apply-save")!.onclick = () => {
   elSearchDrawer.classList.add("hidden");
 };
 
+document.getElementById("chk-plugin-enabled")!.onchange = () => post({ action: "toggle_plugin_enabled" });
 document.getElementById("chk-bg")!.onchange = () => post({ action: "toggle_amll_dynamic_bg" });
 document.getElementById("chk-spring")!.onchange = () => post({ action: "toggle_amll_spring" });
 document.getElementById("chk-blur")!.onchange = () => post({ action: "toggle_amll_blur" });

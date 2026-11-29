@@ -290,6 +290,7 @@ mod tests {
         assert_eq!(fresh.desktop_backdrop_mode, DesktopBackdropMode::HoverOnly);
         assert!(fresh.prefer_karaoke);
         assert!(fresh.export_word_tags);
+        assert!(fresh.plugin_enabled);
     }
 
     #[test]
@@ -306,7 +307,15 @@ mod tests {
         assert_eq!(cfg.perf_mode, PerfMode::Eco);
         assert!(cfg.prefer_karaoke);
         assert!(cfg.export_word_tags);
+        assert!(cfg.plugin_enabled);
         assert_eq!(cfg.desktop_backdrop_mode, DesktopBackdropMode::HoverOnly);
         assert!(!cfg.auto_t2s);
+    }
+
+    #[test]
+    fn test_plugin_enabled_deserializes_false_when_explicitly_set() {
+        let json = r#"{"plugin_enabled": false}"#;
+        let cfg: AppConfig = serde_json::from_str(json).unwrap();
+        assert!(!cfg.plugin_enabled);
     }
 }

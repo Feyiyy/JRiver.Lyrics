@@ -55,6 +55,7 @@ struct UiConfigDto {
     perf_label: String,
     auto_t2s: bool,
     smtc_enabled: bool,
+    plugin_enabled: bool,
     standalone_topmost: bool,
     show_control_bar: bool,
     auto_save_lrc: bool,
@@ -361,6 +362,7 @@ pub fn build_ui_snapshot_json(core: &Arc<Mutex<SharedCore>>) -> String {
             perf_label: cfg.perf_mode.label().to_string(),
             auto_t2s: cfg.auto_t2s,
             smtc_enabled: cfg.smtc_enabled,
+            plugin_enabled: cfg.plugin_enabled,
             standalone_topmost: cfg.standalone_topmost,
             show_control_bar: cfg.show_control_bar,
             auto_save_lrc: cfg.auto_save_lrc,
@@ -452,6 +454,8 @@ enum UiCommand {
     SetPerfMode { mode: PerfMode },
     ToggleAutoT2s,
     ToggleSmtc,
+    TogglePluginEnabled,
+    SetPluginEnabled { enabled: bool },
     ToggleStandaloneTopmost,
     ToggleAutoSave,
     ToggleControlBar,
@@ -503,8 +507,17 @@ pub fn handle_ui_command_json(core: &Arc<Mutex<SharedCore>>, json_str: &str) {
             }
         }
         UiCommand::Refetch => {
-            let track = { core.lock().unwrap().track.clone() };
-            set_track_and_fetch(core, track, true);
+            let (enabled, track) = {
+                let g = core.lock().unwrap();
+                (g.config.plugin_enabled, g.track.clone())
+            };
+            if enabled {
+                set_track_and_fetch(core, track, true);
+            } else {
+                let mut g = core.lock().unwrap();
+                g.status_hint = "插件已暂停，请先开启总开关".to_string();
+                g.notify_windows_redraw();
+            }
         }
         UiCommand::AdjustOffset { delta_ms } => core.lock().unwrap().adjust_offset(delta_ms),
         UiCommand::ResetOffset => core.lock().unwrap().reset_offset(),
@@ -664,7 +677,8 @@ pub fn handle_ui_command_json(core: &Arc<Mutex<SharedCore>>, json_str: &str) {
             let mut g = core.lock().unwrap();
             g.config.smtc_enabled = !g.config.smtc_enabled;
             let on = g.config.smtc_enabled;
-            g.smtc.set_enabled(on);
+            let plugin_on = g.config.plugin_enabled;
+            g.smtc.set_enabled(plugin_on && on);
             g.status_hint = if on {
                 "已开启 SMTC 系统媒体广播".to_string()
             } else {
@@ -672,6 +686,13 @@ pub fn handle_ui_command_json(core: &Arc<Mutex<SharedCore>>, json_str: &str) {
             };
             g.save_config();
             g.notify_windows_redraw();
+        }
+        UiCommand::TogglePluginEnabled => {
+            let cur = { core.lock().unwrap().config.plugin_enabled };
+            crate::state::set_plugin_enabled(core, !cur);
+        }
+        UiCommand::SetPluginEnabled { enabled } => {
+            crate::state::set_plugin_enabled(core, enabled);
         }
         UiCommand::ToggleStandaloneTopmost => {
             let mut g = core.lock().unwrap();

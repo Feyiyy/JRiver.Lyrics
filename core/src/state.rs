@@ -69,7 +69,7 @@ fn schedule_debounced_offset_save(gen_arc: &Arc<AtomicU64>, key: String, offset_
 impl SharedCore {
     pub fn new(host_hwnd: isize) -> Arc<Mutex<Self>> {
         let config = load_config();
-        let smtc = SmtcBridge::start(host_hwnd, config.smtc_enabled);
+        let smtc = SmtcBridge::start(host_hwnd, config.plugin_enabled && config.smtc_enabled);
         Arc::new(Mutex::new(Self {
             host_hwnd,
             desktop_hwnd: 0,
@@ -341,13 +341,15 @@ pub fn set_track_and_fetch(core: &Arc<Mutex<SharedCore>>, new_track: TrackMeta, 
         };
 
         guard.track = new_track.clone();
-        let smtc_snap = SmtcTrackSnapshot::from_track(
-            &new_track,
-            state,
-            new_track.position_ms,
-            new_track.duration_ms,
-        );
-        guard.smtc.update_track(smtc_snap);
+        if guard.config.plugin_enabled {
+            let smtc_snap = SmtcTrackSnapshot::from_track(
+                &new_track,
+                state,
+                new_track.position_ms,
+                new_track.duration_ms,
+            );
+            guard.smtc.update_track(smtc_snap);
+        }
         guard.candidates.clear();
         guard.search_results.clear();
         guard.search_loading = false;
@@ -357,8 +359,15 @@ pub fn set_track_and_fetch(core: &Arc<Mutex<SharedCore>>, new_track: TrackMeta, 
             || !new_track.artist.trim().is_empty()
             || !new_track.file_path.trim().is_empty()
             || !new_track.embedded_lyrics.trim().is_empty();
+        let plugin_enabled = guard.config.plugin_enabled;
 
         guard.set_doc(LyricDocument::default());
+        if !plugin_enabled && !force_online {
+            guard.is_loading = false;
+            guard.status_hint = String::new();
+            guard.notify_windows_redraw();
+            return;
+        }
         guard.is_loading = has_any;
         guard.status_hint = if has_any {
             if force_online {
@@ -593,4 +602,51 @@ pub fn trigger_manual_search(
         g.post_host_action(HOST_ACTION_SEARCH_READY, 0);
     });
     req_id
+}
+
+pub fn set_plugin_enabled(core: &Arc<Mutex<SharedCore>>, enabled: bool) {
+    let action = {
+        let mut g = core.lock().unwrap();
+        if g.config.plugin_enabled == enabled {
+            return;
+        }
+        g.config.plugin_enabled = enabled;
+        g.save_config();
+        if !enabled {
+            g.track_generation.fetch_add(1, Ordering::SeqCst);
+            g.search_generation.fetch_add(1, Ordering::SeqCst);
+            g.is_loading = false;
+            g.search_loading = false;
+            g.smtc.set_enabled(false);
+            g.status_hint = "插件功能已暂停".to_string();
+            g.notify_windows_redraw();
+            None
+        } else {
+            let smtc_on = g.config.smtc_enabled;
+            let desk_on = g.config.desktop_enabled;
+            let track = g.track.clone();
+            let has_any = !track.title.trim().is_empty()
+                || !track.artist.trim().is_empty()
+                || !track.file_path.trim().is_empty()
+                || !track.embedded_lyrics.trim().is_empty();
+            g.smtc.set_enabled(smtc_on);
+            g.status_hint = "插件功能已开启".to_string();
+            g.notify_windows_redraw();
+            Some((desk_on, track, has_any))
+        }
+    };
+
+    match action {
+        None => {
+            crate::desktop_wnd::apply_desktop_window_visibility(core, false);
+        }
+        Some((desk_on, track, has_any)) => {
+            if desk_on {
+                crate::desktop_wnd::apply_desktop_window_visibility(core, true);
+            }
+            if has_any {
+                set_track_and_fetch(core, track, false);
+            }
+        }
+    }
 }

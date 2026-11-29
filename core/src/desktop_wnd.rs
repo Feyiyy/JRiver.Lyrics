@@ -637,13 +637,8 @@ pub fn ensure_desktop_window(core: &Arc<Mutex<SharedCore>>) -> HWND {
     hwnd
 }
 
-pub fn set_desktop_visible(core: &Arc<Mutex<SharedCore>>, visible: bool) {
-    {
-        let mut g = core.lock().unwrap();
-        g.config.desktop_enabled = visible;
-        g.save_config();
-    }
-    if visible {
+pub fn apply_desktop_window_visibility(core: &Arc<Mutex<SharedCore>>, show: bool) {
+    if show {
         let hwnd = ensure_desktop_window(core);
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -659,6 +654,21 @@ pub fn set_desktop_visible(core: &Arc<Mutex<SharedCore>>, visible: bool) {
             }
         }
     }
+}
+
+pub fn set_desktop_visible(core: &Arc<Mutex<SharedCore>>, visible: bool) {
+    let allow_show = {
+        let mut g = core.lock().unwrap();
+        g.config.desktop_enabled = visible;
+        g.save_config();
+        if visible && !g.config.plugin_enabled {
+            g.status_hint = "插件已暂停，请先开启总开关".to_string();
+            false
+        } else {
+            true
+        }
+    };
+    apply_desktop_window_visibility(core, visible && allow_show);
 }
 
 pub fn set_desktop_locked(core: &Arc<Mutex<SharedCore>>, locked: bool) {

@@ -395,6 +395,12 @@ namespace JRiver.Lyrics
         internal static extern int jl_get_standalone_topmost(IntPtr handle);
 
         [DllImport(CoreDllName, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void jl_set_plugin_enabled(IntPtr handle, int enabled);
+
+        [DllImport(CoreDllName, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int jl_get_plugin_enabled(IntPtr handle);
+
+        [DllImport(CoreDllName, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void jl_free_string(IntPtr ptr);
 
         internal static string TakeRustString(IntPtr ptr)
@@ -983,10 +989,12 @@ namespace JRiver.Lyrics
 
         private NotifyIcon _trayIcon;
         private ContextMenuStrip _trayMenu;
+        private ToolStripMenuItem _miPluginEnabled;
         private ToolStripMenuItem _miOpenPanel;
         private ToolStripMenuItem _miDesktopToggle;
         private ToolStripMenuItem _miDesktopLock;
         private IntPtr _trayIconHandle = IntPtr.Zero;
+        private bool _lastPluginEnabled = true;
 
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
 
@@ -1140,6 +1148,17 @@ namespace JRiver.Lyrics
                 }
 
                 _trayMenu = new ContextMenuStrip();
+                _miPluginEnabled = new ToolStripMenuItem("启用歌词插件功能");
+                _miPluginEnabled.Click += delegate
+                {
+                    if (_engine != IntPtr.Zero)
+                    {
+                        bool next = !IsPluginEnabled();
+                        NativeMethods.jl_set_plugin_enabled(_engine, next ? 1 : 0);
+                        SyncPluginEnabledState();
+                    }
+                };
+
                 _miOpenPanel = new ToolStripMenuItem("打开沉浸歌词窗");
                 _miOpenPanel.Font = new Font(_trayMenu.Font, FontStyle.Bold);
                 _miOpenPanel.Click += delegate { OpenStandalonePanel(false); };
@@ -1147,13 +1166,13 @@ namespace JRiver.Lyrics
                 _miDesktopToggle = new ToolStripMenuItem("显示桌面歌词");
                 _miDesktopToggle.Click += delegate
                 {
-                    if (_engine != IntPtr.Zero) NativeMethods.jl_toggle_desktop(_engine);
+                    if (_engine != IntPtr.Zero && IsPluginEnabled()) NativeMethods.jl_toggle_desktop(_engine);
                 };
 
                 _miDesktopLock = new ToolStripMenuItem("锁定桌面歌词（鼠标穿透）");
                 _miDesktopLock.Click += delegate
                 {
-                    if (_engine != IntPtr.Zero)
+                    if (_engine != IntPtr.Zero && IsPluginEnabled())
                     {
                         int vis;
                         int locked;
@@ -1168,6 +1187,7 @@ namespace JRiver.Lyrics
                     try { if (_mc != null) ComDispatch.Call(_mc, "ShowProgram", 1); } catch { }
                 };
 
+                _trayMenu.Items.Add(_miPluginEnabled);
                 _trayMenu.Items.Add(_miOpenPanel);
                 _trayMenu.Items.Add(new ToolStripSeparator());
                 _trayMenu.Items.Add(_miDesktopToggle);
@@ -1176,12 +1196,16 @@ namespace JRiver.Lyrics
                 _trayMenu.Items.Add(miShowMc);
                 _trayMenu.Opening += delegate
                 {
+                    bool enabled = IsPluginEnabled();
+                    if (_miPluginEnabled != null) _miPluginEnabled.Checked = enabled;
+                    _miDesktopToggle.Enabled = enabled;
+                    _miDesktopLock.Enabled = enabled;
                     if (_engine != IntPtr.Zero)
                     {
                         int vis;
                         int locked;
                         NativeMethods.jl_get_desktop_state(_engine, out vis, out locked);
-                        _miDesktopToggle.Checked = (vis != 0);
+                        _miDesktopToggle.Checked = enabled && (vis != 0);
                         _miDesktopLock.Checked = (locked != 0);
                     }
                 };
@@ -1604,10 +1628,15 @@ namespace JRiver.Lyrics
 
                 if (_engine != IntPtr.Zero)
                 {
+                    _lastPluginEnabled = IsPluginEnabled();
+                    UpdateTrayTooltip(_lastPluginEnabled);
                     if (_mc != null)
                     {
                         ApplySkinTheme();
-                        QueryAndPushState(true);
+                        if (_lastPluginEnabled)
+                        {
+                            QueryAndPushState(true);
+                        }
                     }
                     if (!_syncTimer.Enabled)
                     {
@@ -1619,6 +1648,42 @@ namespace JRiver.Lyrics
             catch (Exception ex)
             {
                 PluginLog.Write("TryEnsureEngineAndSync() exception: " + ex);
+            }
+        }
+
+        private bool IsPluginEnabled()
+        {
+            if (_engine == IntPtr.Zero) return true;
+            try
+            {
+                return NativeMethods.jl_get_plugin_enabled(_engine) != 0;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private void UpdateTrayTooltip(bool enabled)
+        {
+            if (_trayIcon != null)
+            {
+                string nextText = enabled ? "JRiver 中文歌词 (AMLL)" : "JRiver 中文歌词 (已暂停)";
+                if (_trayIcon.Text != nextText) _trayIcon.Text = nextText;
+            }
+        }
+
+        private void SyncPluginEnabledState()
+        {
+            bool cur = IsPluginEnabled();
+            UpdateTrayTooltip(cur);
+            if (_lastPluginEnabled != cur)
+            {
+                _lastPluginEnabled = cur;
+                if (cur && _mc != null)
+                {
+                    QueryAndPushState(true);
+                }
             }
         }
 
@@ -1635,14 +1700,23 @@ namespace JRiver.Lyrics
                         _mc = rotMc;
                         PluginLog.Write("ROT fallback attached to MediaJukebox Application: " + _mc.GetType().FullName);
                         ApplySkinTheme();
-                        QueryAndPushState(true);
-                        return;
+                        if (IsPluginEnabled())
+                        {
+                            QueryAndPushState(true);
+                            return;
+                        }
                     }
                 }
                 catch (Exception ex)
                 {
                     PluginLog.Write("ROT fallback unavailable: " + ex.Message);
                 }
+            }
+            SyncPluginEnabledState();
+            if (!IsPluginEnabled())
+            {
+                if (_syncTimer != null && _syncTimer.Interval != 1500) _syncTimer.Interval = 1500;
+                return;
             }
             QueryAndPushState(false);
         }
@@ -2079,6 +2153,7 @@ namespace JRiver.Lyrics
             }
             if (m.Msg == NativeMethods.WM_HOTKEY && _engine != IntPtr.Zero)
             {
+                if (!IsPluginEnabled()) return;
                 int id = m.WParam.ToInt32();
                 if (id == HOTKEY_TOGGLE_LOCK)
                 {
@@ -2103,6 +2178,7 @@ namespace JRiver.Lyrics
                 switch (action)
                 {
                     case HOST_ACTION_UI_DIRTY:
+                        SyncPluginEnabledState();
                         BroadcastSnapshot();
                         return;
                     case HOST_ACTION_SEARCH_READY:

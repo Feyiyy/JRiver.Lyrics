@@ -29,6 +29,9 @@
       </div>
 
       <div class="top-actions">
+        <button id="btn-power" class="glass-btn icon-btn power-btn active" title="总开关：暂停/开启歌词与同步">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 2v5"/><path d="M4.6 4.2a5.3 5.3 0 1 0 6.8 0"/></svg>
+        </button>
         <button id="btn-search" class="glass-btn" title="搜索/切换歌词/导入本地">搜词</button>
         <button id="btn-sec" class="glass-btn" title="切换译文/音译模式">译优先</button>
         <button id="btn-desktop" class="glass-btn" title="显示/隐藏桌面歌词 (Ctrl+Alt+D)">桌面</button>
@@ -58,6 +61,7 @@
         <div class="empty-note">♪</div>
         <div id="empty-msg">等待 JRiver 播放曲目...</div>
         <div id="empty-sub">点击右上角「搜词」可在线多源匹配或导入本地 .lrc / .ttml</div>
+        <button id="btn-resume-plugin" class="glass-btn accent hidden resume-btn">重新开启插件</button>
       </div>
       <div id="toast" class="toast hidden"></div>
     </main>
@@ -132,6 +136,12 @@
       <button id="btn-close-settings" class="glass-btn icon-btn">✕</button>
     </div>
     <div class="settings-body">
+      <div class="sec-title">插件运行</div>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>启用歌词插件功能</span><small>关闭后暂停歌词匹配、桌面歌词、动态背景与 SMTC 广播</small></div>
+        <input id="chk-plugin-enabled" type="checkbox" />
+      </label>
+
       <div class="sec-title">画面与流畅度</div>
       <div class="seg-group" id="seg-perf">
         <button class="seg-btn" data-perf="Eco">省电流畅</button>
