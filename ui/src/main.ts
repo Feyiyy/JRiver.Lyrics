@@ -51,6 +51,7 @@ interface UiConfig {
   perfLabel: string;
   autoT2s: boolean;
   smtcEnabled: boolean;
+  smtcOnly: boolean;
   pluginEnabled: boolean;
   standaloneTopmost: boolean;
   showControlBar: boolean;
@@ -213,7 +214,7 @@ function paintProgress(now: number) {
 }
 
 function canRenderNow(): boolean {
-  return pluginEnabled && isVisible && !document.hidden && isIntersecting;
+  return pluginEnabled && !smtcOnly && isVisible && !document.hidden && isIntersecting;
 }
 
 function perfFrameMinIntervalMs(): number {
@@ -325,7 +326,9 @@ const elBtnSec = document.getElementById("btn-sec")!;
 const elCtrlBar = document.getElementById("control-bar")!;
 const elBtnPower = document.getElementById("btn-power")!;
 const elBtnResumePlugin = document.getElementById("btn-resume-plugin")!;
+const elBtnExitSmtcOnly = document.getElementById("btn-exit-smtc-only")!;
 let pluginEnabled = true;
+let smtcOnly = false;
 
 function applySnapshot(s: SnapshotMsg) {
   lastTrackTitle = s.title || "";
@@ -335,14 +338,17 @@ function applySnapshot(s: SnapshotMsg) {
   const subParts = [s.artist, s.album, s.spec].filter(Boolean);
   elSub.textContent = subParts.length ? subParts.join(" · ") : "等待 JRiver 播放曲目...";
 
-  if (s.sourceBadge && s.sourceBadge !== "无歌词") {
+  if (cfg.smtcOnly && cfg.pluginEnabled !== false) {
+    elSourceBadge.textContent = "仅 SMTC";
+    elSourceBadge.classList.remove("hidden");
+  } else if (s.sourceBadge && s.sourceBadge !== "无歌词") {
     elSourceBadge.textContent = s.sourceBadge;
     elSourceBadge.classList.remove("hidden");
   } else {
     elSourceBadge.classList.add("hidden");
   }
 
-  if (s.offsetMs !== 0) {
+  if (s.offsetMs !== 0 && !cfg.smtcOnly) {
     elOffsetBadge.textContent = `${s.offsetMs > 0 ? "+" : ""}${(s.offsetMs / 1000).toFixed(1)}s`;
     elOffsetBadge.classList.remove("hidden");
   } else {
@@ -382,9 +388,10 @@ function applySnapshot(s: SnapshotMsg) {
   elBtnPlay.textContent = isPlaying ? "⏸" : "▶";
   paintProgress(performance.now() + 999);
 
-  const cfg = s.cfg;
   pluginEnabled = cfg.pluginEnabled !== false;
+  smtcOnly = !!cfg.smtcOnly;
   document.body.classList.toggle("plugin-paused", !pluginEnabled);
+  document.body.classList.toggle("smtc-only", pluginEnabled && smtcOnly);
   elBtnPower.classList.toggle("active", pluginEnabled);
   elBtnPower.classList.toggle("off", !pluginEnabled);
   elBtnPower.title = pluginEnabled ? "总开关：点击暂停插件功能" : "总开关：点击恢复插件功能";
@@ -401,14 +408,14 @@ function applySnapshot(s: SnapshotMsg) {
   const fontDelta = (cfg.panelFontSize || 18) - 18;
   lyricHost.style.setProperty("--amll-lp-font-size", `clamp(24px, calc(4.3vh + ${fontDelta}px), 54px)`);
   elBtnSec.textContent = cfg.secondaryLabel || "智能译文";
-  elBtnDesktop.classList.toggle("active", pluginEnabled && cfg.desktopEnabled);
-  elBtnUnlock.classList.toggle("hidden", !(pluginEnabled && cfg.desktopEnabled && cfg.desktopLocked));
+  elBtnDesktop.classList.toggle("active", pluginEnabled && !smtcOnly && cfg.desktopEnabled);
+  elBtnUnlock.classList.toggle("hidden", !(pluginEnabled && !smtcOnly && cfg.desktopEnabled && cfg.desktopLocked));
   elCtrlBar.classList.toggle("hidden", !pluginEnabled || !cfg.showControlBar);
 
   const prevDynActive = dynamicBgOn && !!background;
   dynamicBgOn = !!cfg.amllDynamicBg;
   exportWordTags = !!cfg.exportWordTags;
-  const wantWebGlBg = pluginEnabled && dynamicBgOn && perfMode !== "Eco";
+  const wantWebGlBg = pluginEnabled && !smtcOnly && dynamicBgOn && perfMode !== "Eco";
   if (wantWebGlBg) {
     const bg = ensureBackground();
     bgHost.style.display = "block";
@@ -435,6 +442,7 @@ function applySnapshot(s: SnapshotMsg) {
   player.setEnableScale?.(cfg.amllScale);
 
   (document.getElementById("chk-plugin-enabled") as HTMLInputElement).checked = pluginEnabled;
+  (document.getElementById("chk-smtc-only") as HTMLInputElement).checked = smtcOnly;
   (document.getElementById("chk-bg") as HTMLInputElement).checked = cfg.amllDynamicBg;
   (document.getElementById("chk-spring") as HTMLInputElement).checked = cfg.amllSpring;
   (document.getElementById("chk-blur") as HTMLInputElement).checked = cfg.amllBlur;
@@ -466,16 +474,25 @@ function applySnapshot(s: SnapshotMsg) {
 
   const docKey = docKeyNext;
   const hasLines = !s.isInstrumental && Array.isArray(s.lines) && s.lines.length > 0;
-  background?.setHasLyric?.(pluginEnabled && hasLines);
+  background?.setHasLyric?.(pluginEnabled && !smtcOnly && hasLines);
 
   if (!pluginEnabled) {
     elEmpty.classList.remove("hidden");
     elEmptyMsg.textContent = "插件功能已暂停";
     elEmptySub.textContent = "歌词匹配、桌面歌词、动态背景与 SMTC 广播已停止";
     elBtnResumePlugin.classList.remove("hidden");
+    elBtnExitSmtcOnly.classList.add("hidden");
+    lyricHost.classList.add("hidden");
+  } else if (smtcOnly) {
+    elEmpty.classList.remove("hidden");
+    elEmptyMsg.textContent = "纯 SMTC 广播模式";
+    elEmptySub.textContent = "仅向 Windows 系统及 BetterLyrics 等软件同步歌曲信息、封面与时间轴";
+    elBtnResumePlugin.classList.add("hidden");
+    elBtnExitSmtcOnly.classList.remove("hidden");
     lyricHost.classList.add("hidden");
   } else if (s.isInstrumental) {
     elBtnResumePlugin.classList.add("hidden");
+    elBtnExitSmtcOnly.classList.add("hidden");
     elEmpty.classList.remove("hidden");
     elEmptyMsg.textContent = "♪ 纯音乐，请欣赏 ♪";
     elEmptySub.textContent = s.title || "";
@@ -487,6 +504,7 @@ function applySnapshot(s: SnapshotMsg) {
     }
   } else if (!hasLines) {
     elBtnResumePlugin.classList.add("hidden");
+    elBtnExitSmtcOnly.classList.add("hidden");
     elEmpty.classList.remove("hidden");
     lyricHost.classList.add("hidden");
     elEmptyMsg.textContent = s.isLoading
@@ -502,6 +520,7 @@ function applySnapshot(s: SnapshotMsg) {
     }
   } else {
     elBtnResumePlugin.classList.add("hidden");
+    elBtnExitSmtcOnly.classList.add("hidden");
     elEmpty.classList.add("hidden");
     lyricHost.classList.remove("hidden");
     if (docKey !== lastDocKey) {
@@ -580,6 +599,7 @@ function openSearchDrawer() {
 
 document.getElementById("btn-power")!.onclick = () => post({ action: "toggle_plugin_enabled" });
 document.getElementById("btn-resume-plugin")!.onclick = () => post({ action: "set_plugin_enabled", enabled: true });
+document.getElementById("btn-exit-smtc-only")!.onclick = () => post({ action: "set_smtc_only", enabled: false });
 document.getElementById("btn-search")!.onclick = openSearchDrawer;
 document.getElementById("btn-close-search")!.onclick = () => elSearchDrawer.classList.add("hidden");
 document.getElementById("btn-settings")!.onclick = () => {
@@ -703,6 +723,7 @@ document.getElementById("btn-apply-save")!.onclick = () => {
 };
 
 document.getElementById("chk-plugin-enabled")!.onchange = () => post({ action: "toggle_plugin_enabled" });
+document.getElementById("chk-smtc-only")!.onchange = () => post({ action: "toggle_smtc_only" });
 document.getElementById("chk-bg")!.onchange = () => post({ action: "toggle_amll_dynamic_bg" });
 document.getElementById("chk-spring")!.onchange = () => post({ action: "toggle_amll_spring" });
 document.getElementById("chk-blur")!.onchange = () => post({ action: "toggle_amll_blur" });

@@ -14,6 +14,11 @@ using System.Xml;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
+[assembly: AssemblyTitle("JRiver.Lyrics")]
+[assembly: AssemblyProduct("JRiver.Lyrics")]
+[assembly: AssemblyVersion("0.5.0.0")]
+[assembly: AssemblyFileVersion("0.5.0.0")]
+[assembly: AssemblyInformationalVersion("0.5.0")]
 [assembly: ComVisible(true)]
 
 namespace JRiver.Lyrics
@@ -399,6 +404,12 @@ namespace JRiver.Lyrics
 
         [DllImport(CoreDllName, CallingConvention = CallingConvention.Cdecl)]
         internal static extern int jl_get_plugin_enabled(IntPtr handle);
+
+        [DllImport(CoreDllName, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void jl_set_smtc_only(IntPtr handle, int smtcOnly);
+
+        [DllImport(CoreDllName, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int jl_get_smtc_only(IntPtr handle);
 
         [DllImport(CoreDllName, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void jl_free_string(IntPtr ptr);
@@ -992,6 +1003,7 @@ namespace JRiver.Lyrics
         private NotifyIcon _trayIcon;
         private ContextMenuStrip _trayMenu;
         private ToolStripMenuItem _miPluginEnabled;
+        private ToolStripMenuItem _miSmtcOnly;
         private ToolStripMenuItem _miOpenPanel;
         private ToolStripMenuItem _miDesktopToggle;
         private ToolStripMenuItem _miDesktopLock;
@@ -1161,6 +1173,17 @@ namespace JRiver.Lyrics
                     }
                 };
 
+                _miSmtcOnly = new ToolStripMenuItem("仅保留 SMTC 系统广播");
+                _miSmtcOnly.Click += delegate
+                {
+                    if (_engine != IntPtr.Zero)
+                    {
+                        bool next = !IsSmtcOnly();
+                        NativeMethods.jl_set_smtc_only(_engine, next ? 1 : 0);
+                        SyncPluginEnabledState();
+                    }
+                };
+
                 _miOpenPanel = new ToolStripMenuItem("打开沉浸歌词窗");
                 _miOpenPanel.Font = new Font(_trayMenu.Font, FontStyle.Bold);
                 _miOpenPanel.Click += delegate { OpenStandalonePanel(false); };
@@ -1168,13 +1191,13 @@ namespace JRiver.Lyrics
                 _miDesktopToggle = new ToolStripMenuItem("显示桌面歌词");
                 _miDesktopToggle.Click += delegate
                 {
-                    if (_engine != IntPtr.Zero && IsPluginEnabled()) NativeMethods.jl_toggle_desktop(_engine);
+                    if (_engine != IntPtr.Zero && IsPluginEnabled() && !IsSmtcOnly()) NativeMethods.jl_toggle_desktop(_engine);
                 };
 
                 _miDesktopLock = new ToolStripMenuItem("锁定桌面歌词（鼠标穿透）");
                 _miDesktopLock.Click += delegate
                 {
-                    if (_engine != IntPtr.Zero && IsPluginEnabled())
+                    if (_engine != IntPtr.Zero && IsPluginEnabled() && !IsSmtcOnly())
                     {
                         int vis;
                         int locked;
@@ -1190,6 +1213,7 @@ namespace JRiver.Lyrics
                 };
 
                 _trayMenu.Items.Add(_miPluginEnabled);
+                _trayMenu.Items.Add(_miSmtcOnly);
                 _trayMenu.Items.Add(_miOpenPanel);
                 _trayMenu.Items.Add(new ToolStripSeparator());
                 _trayMenu.Items.Add(_miDesktopToggle);
@@ -1199,15 +1223,21 @@ namespace JRiver.Lyrics
                 _trayMenu.Opening += delegate
                 {
                     bool enabled = IsPluginEnabled();
+                    bool smtcOnly = IsSmtcOnly();
                     if (_miPluginEnabled != null) _miPluginEnabled.Checked = enabled;
-                    _miDesktopToggle.Enabled = enabled;
-                    _miDesktopLock.Enabled = enabled;
+                    if (_miSmtcOnly != null)
+                    {
+                        _miSmtcOnly.Enabled = enabled;
+                        _miSmtcOnly.Checked = smtcOnly;
+                    }
+                    _miDesktopToggle.Enabled = enabled && !smtcOnly;
+                    _miDesktopLock.Enabled = enabled && !smtcOnly;
                     if (_engine != IntPtr.Zero)
                     {
                         int vis;
                         int locked;
                         NativeMethods.jl_get_desktop_state(_engine, out vis, out locked);
-                        _miDesktopToggle.Checked = enabled && (vis != 0);
+                        _miDesktopToggle.Checked = enabled && !smtcOnly && (vis != 0);
                         _miDesktopLock.Checked = (locked != 0);
                     }
                 };
@@ -1639,7 +1669,7 @@ namespace JRiver.Lyrics
                 if (_engine != IntPtr.Zero)
                 {
                     _lastPluginEnabled = IsPluginEnabled();
-                    UpdateTrayTooltip(_lastPluginEnabled);
+                    UpdateTrayTooltip(_lastPluginEnabled, IsSmtcOnly());
                     if (_mc != null)
                     {
                         ApplySkinTheme();
@@ -1674,11 +1704,36 @@ namespace JRiver.Lyrics
             }
         }
 
-        private void UpdateTrayTooltip(bool enabled)
+        private bool IsSmtcOnly()
+        {
+            if (_engine == IntPtr.Zero) return false;
+            try
+            {
+                return NativeMethods.jl_get_smtc_only(_engine) != 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void UpdateTrayTooltip(bool enabled, bool smtcOnly)
         {
             if (_trayIcon != null)
             {
-                string nextText = enabled ? "JRiver 中文歌词 (AMLL)" : "JRiver 中文歌词 (已暂停)";
+                string nextText;
+                if (!enabled)
+                {
+                    nextText = "JRiver 中文歌词 (已暂停)";
+                }
+                else if (smtcOnly)
+                {
+                    nextText = "JRiver 中文歌词 (仅 SMTC)";
+                }
+                else
+                {
+                    nextText = "JRiver 中文歌词 (AMLL)";
+                }
                 if (_trayIcon.Text != nextText) _trayIcon.Text = nextText;
             }
         }
@@ -1686,7 +1741,7 @@ namespace JRiver.Lyrics
         private void SyncPluginEnabledState()
         {
             bool cur = IsPluginEnabled();
-            UpdateTrayTooltip(cur);
+            UpdateTrayTooltip(cur, IsSmtcOnly());
             if (_lastPluginEnabled != cur)
             {
                 _lastPluginEnabled = cur;
@@ -2181,7 +2236,7 @@ namespace JRiver.Lyrics
             }
             if (m.Msg == NativeMethods.WM_HOTKEY && _engine != IntPtr.Zero)
             {
-                if (!IsPluginEnabled()) return;
+                if (!IsPluginEnabled() || IsSmtcOnly()) return;
                 int id = m.WParam.ToInt32();
                 if (id == HOTKEY_TOGGLE_LOCK)
                 {

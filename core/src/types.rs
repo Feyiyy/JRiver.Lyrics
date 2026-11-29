@@ -363,6 +363,8 @@ pub struct AppConfig {
     pub auto_t2s: bool,
     #[serde(default = "default_true")]
     pub smtc_enabled: bool,
+    #[serde(default)]
+    pub smtc_only: bool,
     #[serde(default = "default_true")]
     pub plugin_enabled: bool,
     pub standalone_topmost: bool,
@@ -406,6 +408,7 @@ impl Default for AppConfig {
             perf_mode: PerfMode::Eco,
             auto_t2s: true,
             smtc_enabled: true,
+            smtc_only: false,
             plugin_enabled: true,
             standalone_topmost: false,
             center_align: true,

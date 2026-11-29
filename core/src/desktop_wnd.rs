@@ -733,6 +733,9 @@ pub fn set_desktop_visible(core: &Arc<Mutex<SharedCore>>, visible: bool) {
         if visible && !g.config.plugin_enabled {
             g.status_hint = "插件已暂停，请先开启总开关".to_string();
             false
+        } else if visible && g.config.smtc_only {
+            g.status_hint = "当前为仅 SMTC 广播模式，已隐藏桌面歌词".to_string();
+            false
         } else {
             true
         }

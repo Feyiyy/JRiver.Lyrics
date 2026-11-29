@@ -1,6 +1,6 @@
 [package]
 name = "jriver_lyrics_core"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 description = "Native Direct2D/DirectWrite lyrics panel & desktop lyrics engine for JRiver Media Center"
 

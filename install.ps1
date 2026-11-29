@@ -108,7 +108,7 @@ try {
         Set-ItemProperty -Path $regPath -Name "PluginMode" -Value 1 -Type DWord
         Set-ItemProperty -Path $regPath -Name "ProdID" -Value "JRiver.Lyrics.InterfacePlugin" -Type String
         Set-ItemProperty -Path $regPath -Name "Company" -Value "JRiver.Lyrics" -Type String
-        Set-ItemProperty -Path $regPath -Name "Version" -Value "0.4.0" -Type String
+        Set-ItemProperty -Path $regPath -Name "Version" -Value "0.5.0" -Type String
         Set-ItemProperty -Path $regPath -Name "URL" -Value "https://github.com/Feyiyy/JRiver.Lyrics" -Type String
         Set-ItemProperty -Path $regPath -Name "Copyright" -Value "JRiver.Lyrics" -Type String
         Write-Host "Registered Interface Plugin for $($k.PSChildName)"

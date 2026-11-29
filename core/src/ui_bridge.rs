@@ -55,6 +55,7 @@ struct UiConfigDto {
     perf_label: String,
     auto_t2s: bool,
     smtc_enabled: bool,
+    smtc_only: bool,
     plugin_enabled: bool,
     standalone_topmost: bool,
     show_control_bar: bool,
@@ -362,6 +363,7 @@ pub fn build_ui_snapshot_json(core: &Arc<Mutex<SharedCore>>) -> String {
             perf_label: cfg.perf_mode.label().to_string(),
             auto_t2s: cfg.auto_t2s,
             smtc_enabled: cfg.smtc_enabled,
+            smtc_only: cfg.smtc_only,
             plugin_enabled: cfg.plugin_enabled,
             standalone_topmost: cfg.standalone_topmost,
             show_control_bar: cfg.show_control_bar,
@@ -454,6 +456,8 @@ enum UiCommand {
     SetPerfMode { mode: PerfMode },
     ToggleAutoT2s,
     ToggleSmtc,
+    ToggleSmtcOnly,
+    SetSmtcOnly { enabled: bool },
     TogglePluginEnabled,
     SetPluginEnabled { enabled: bool },
     ToggleStandaloneTopmost,
@@ -510,16 +514,20 @@ pub fn handle_ui_command_json(core: &Arc<Mutex<SharedCore>>, json_str: &str) {
             }
         }
         UiCommand::Refetch => {
-            let (enabled, track) = {
+            let (enabled, smtc_only, track) = {
                 let g = core.lock().unwrap();
-                (g.config.plugin_enabled, g.track.clone())
+                (g.config.plugin_enabled, g.config.smtc_only, g.track.clone())
             };
-            if enabled {
-                set_track_and_fetch(core, track, true);
-            } else {
+            if !enabled {
                 let mut g = core.lock().unwrap();
                 g.status_hint = "插件已暂停，请先开启总开关".to_string();
                 g.notify_windows_redraw();
+            } else if smtc_only {
+                let mut g = core.lock().unwrap();
+                g.status_hint = "当前为仅 SMTC 广播模式，请先恢复完整歌词功能".to_string();
+                g.notify_windows_redraw();
+            } else {
+                set_track_and_fetch(core, track, true);
             }
         }
         UiCommand::AdjustOffset { delta_ms } => core.lock().unwrap().adjust_offset(delta_ms),
@@ -680,6 +688,9 @@ pub fn handle_ui_command_json(core: &Arc<Mutex<SharedCore>>, json_str: &str) {
             let mut g = core.lock().unwrap();
             g.config.smtc_enabled = !g.config.smtc_enabled;
             let on = g.config.smtc_enabled;
+            if !on && g.config.smtc_only {
+                g.config.smtc_only = false;
+            }
             let plugin_on = g.config.plugin_enabled;
             g.smtc.set_enabled(plugin_on && on);
             if plugin_on && on {
@@ -695,6 +706,13 @@ pub fn handle_ui_command_json(core: &Arc<Mutex<SharedCore>>, json_str: &str) {
             };
             g.save_config();
             g.notify_windows_redraw();
+        }
+        UiCommand::ToggleSmtcOnly => {
+            let cur = { core.lock().unwrap().config.smtc_only };
+            crate::state::set_smtc_only(core, !cur);
+        }
+        UiCommand::SetSmtcOnly { enabled } => {
+            crate::state::set_smtc_only(core, enabled);
         }
         UiCommand::TogglePluginEnabled => {
             let cur = { core.lock().unwrap().config.plugin_enabled };

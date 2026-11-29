@@ -9,6 +9,9 @@
   - **无边框独立窗口**：去除原生白色标题栏，采用 Windows 11 DWM 原生圆角与阴影，支持窗体边缘 `5px` 八向拖拽缩放、顶栏空白处拖拽移动、双击最大化/还原、**窗口置顶 (`Pin`)**、最小化/最大化与 `F11` 全屏。
   - **单活渲染仲裁**：打开独立窗或最小化/隐藏面板时自动协调活跃 WebView2 实例，并对闲置实例触发 `TrySuspendAsync()` 进程级挂起，避免双窗口重复渲染与后台资源占用。
   - 界面基于 `@applemusic-like-lyrics/core` 构建，提供 WebGL 封面流体动态背景、物理弹簧错峰滚动、对唱左右对齐与和声小字。
+- **仅保留 SMTC 系统广播模式**：
+  - 可在设置面板「插件运行 -> 仅保留 SMTC 系统广播」或系统托盘右键菜单一键切换。
+  - 开启后自动停用本地/在线搜词、桌面歌词窗口与前端动画渲染（降为 0 额外开销），仅向 Windows SMTC 及 BetterLyrics / Lyricify 等第三方工具实时广播曲目信息、封面与毫秒级时间轴。
 - **三档性能模式**：
   - 设置面板提供 **省电流畅**（默认，30 帧节流并关闭离屏合成与远景模糊，降低集显与风扇负载）、**均衡**、**极致** 三档性能模式，支持独立开关动态背景、弹性滚动、远景虚化与当前句放大。
 - **内置 Windows SMTC 桥接**：
@@ -38,7 +41,7 @@
 
 ### 一、安装发布版（推荐）
 
-1. 前往本仓库 [Releases](https://github.com/Feyiyy/JRiver.Lyrics/releases) 页面下载最新的 `JRiver.Lyrics-v0.4.0-win-x64.zip`。
+1. 前往本仓库 [Releases](https://github.com/Feyiyy/JRiver.Lyrics/releases) 页面下载最新的 `JRiver.Lyrics-v0.5.0-win-x64.zip`。
 2. **解压到固定目录**（例如 `D:\Tools\JRiver.Lyrics\`）。
    - **重要提示**：安装时会通过 64 位 `RegAsm.exe /codebase` 将插件 DLL 路径写入系统 COM 注册表，安装成功后**请勿删除或移动该解压目录**。
 3. **完全退出 JRiver Media Center**（确保系统托盘中也无残留进程）。

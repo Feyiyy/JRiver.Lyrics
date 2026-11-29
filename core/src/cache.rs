@@ -291,6 +291,7 @@ mod tests {
         assert!(fresh.prefer_karaoke);
         assert!(fresh.export_word_tags);
         assert!(fresh.plugin_enabled);
+        assert!(!fresh.smtc_only);
     }
 
     #[test]
@@ -308,14 +309,16 @@ mod tests {
         assert!(cfg.prefer_karaoke);
         assert!(cfg.export_word_tags);
         assert!(cfg.plugin_enabled);
+        assert!(!cfg.smtc_only);
         assert_eq!(cfg.desktop_backdrop_mode, DesktopBackdropMode::HoverOnly);
         assert!(!cfg.auto_t2s);
     }
 
     #[test]
     fn test_plugin_enabled_deserializes_false_when_explicitly_set() {
-        let json = r#"{"plugin_enabled": false}"#;
+        let json = r#"{"plugin_enabled": false, "smtc_only": true}"#;
         let cfg: AppConfig = serde_json::from_str(json).unwrap();
         assert!(!cfg.plugin_enabled);
+        assert!(cfg.smtc_only);
     }
 }

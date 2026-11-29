@@ -69,7 +69,8 @@ fn schedule_debounced_offset_save(gen_arc: &Arc<AtomicU64>, key: String, offset_
 impl SharedCore {
     pub fn new(host_hwnd: isize) -> Arc<Mutex<Self>> {
         let config = load_config();
-        let smtc = SmtcBridge::start(host_hwnd, config.plugin_enabled && config.smtc_enabled);
+        let smtc_active = config.plugin_enabled && (config.smtc_enabled || config.smtc_only);
+        let smtc = SmtcBridge::start(host_hwnd, smtc_active);
         Arc::new(Mutex::new(Self {
             host_hwnd,
             desktop_hwnd: 0,
@@ -341,7 +342,7 @@ pub fn set_track_and_fetch(core: &Arc<Mutex<SharedCore>>, new_track: TrackMeta, 
         };
 
         guard.track = new_track.clone();
-        if guard.config.plugin_enabled {
+        if guard.config.plugin_enabled && (guard.config.smtc_enabled || guard.config.smtc_only) {
             let smtc_snap = SmtcTrackSnapshot::from_track(
                 &new_track,
                 state,
@@ -355,14 +356,12 @@ pub fn set_track_and_fetch(core: &Arc<Mutex<SharedCore>>, new_track: TrackMeta, 
         guard.search_loading = false;
         guard.user_offset_ms = 0;
 
-        let has_any = !new_track.title.trim().is_empty()
-            || !new_track.artist.trim().is_empty()
-            || !new_track.file_path.trim().is_empty()
-            || !new_track.embedded_lyrics.trim().is_empty();
+        let has_any = track_has_metadata(&new_track);
         let plugin_enabled = guard.config.plugin_enabled;
+        let smtc_only = guard.config.smtc_only;
 
         guard.set_doc(LyricDocument::default());
-        if !plugin_enabled && !force_online {
+        if (!plugin_enabled || smtc_only) && !force_online {
             guard.is_loading = false;
             guard.status_hint = String::new();
             guard.notify_windows_redraw();
@@ -604,6 +603,13 @@ pub fn trigger_manual_search(
     req_id
 }
 
+fn track_has_metadata(track: &TrackMeta) -> bool {
+    !track.title.trim().is_empty()
+        || !track.artist.trim().is_empty()
+        || !track.file_path.trim().is_empty()
+        || !track.embedded_lyrics.trim().is_empty()
+}
+
 pub fn set_plugin_enabled(core: &Arc<Mutex<SharedCore>>, enabled: bool) {
     let action = {
         let mut g = core.lock().unwrap();
@@ -622,23 +628,25 @@ pub fn set_plugin_enabled(core: &Arc<Mutex<SharedCore>>, enabled: bool) {
             g.notify_windows_redraw();
             None
         } else {
-            let smtc_on = g.config.smtc_enabled;
-            let desk_on = g.config.desktop_enabled;
+            let smtc_on = g.config.smtc_enabled || g.config.smtc_only;
+            let smtc_only = g.config.smtc_only;
+            let desk_on = g.config.desktop_enabled && !smtc_only;
             let track = g.track.clone();
             let cur_ms = g.clock.current_ms();
             let dur_ms = g.clock.duration_ms.max(track.duration_ms);
-            let has_any = !track.title.trim().is_empty()
-                || !track.artist.trim().is_empty()
-                || !track.file_path.trim().is_empty()
-                || !track.embedded_lyrics.trim().is_empty();
+            let has_any = track_has_metadata(&track);
             g.smtc.set_enabled(smtc_on);
             if smtc_on && has_any {
                 let snap = SmtcTrackSnapshot::from_track(&track, g.clock.state, cur_ms, dur_ms);
                 g.smtc.update_track(snap);
             }
-            g.status_hint = "插件功能已开启".to_string();
+            g.status_hint = if smtc_only {
+                "已开启插件（仅 SMTC 广播模式）".to_string()
+            } else {
+                "插件功能已开启".to_string()
+            };
             g.notify_windows_redraw();
-            Some((desk_on, track, has_any))
+            Some((desk_on, smtc_only, track, has_any))
         }
     };
 
@@ -646,11 +654,67 @@ pub fn set_plugin_enabled(core: &Arc<Mutex<SharedCore>>, enabled: bool) {
         None => {
             crate::desktop_wnd::apply_desktop_window_visibility(core, false);
         }
-        Some((desk_on, track, has_any)) => {
+        Some((desk_on, smtc_only, track, has_any)) => {
             if desk_on {
                 crate::desktop_wnd::apply_desktop_window_visibility(core, true);
             }
-            if has_any {
+            if !smtc_only && has_any {
+                set_track_and_fetch(core, track, false);
+            }
+        }
+    }
+}
+
+pub fn set_smtc_only(core: &Arc<Mutex<SharedCore>>, smtc_only: bool) {
+    let action = {
+        let mut g = core.lock().unwrap();
+        if g.config.smtc_only == smtc_only {
+            return;
+        }
+        g.config.smtc_only = smtc_only;
+        if smtc_only {
+            g.config.smtc_enabled = true;
+            g.track_generation.fetch_add(1, Ordering::SeqCst);
+            g.search_generation.fetch_add(1, Ordering::SeqCst);
+            g.is_loading = false;
+            g.search_loading = false;
+            g.set_doc(LyricDocument::default());
+            g.candidates.clear();
+            g.search_results.clear();
+            if g.config.plugin_enabled {
+                g.smtc.set_enabled(true);
+                if track_has_metadata(&g.track) {
+                    let cur_ms = g.clock.current_ms();
+                    let dur_ms = g.clock.duration_ms.max(g.track.duration_ms);
+                    let snap = SmtcTrackSnapshot::from_track(&g.track, g.clock.state, cur_ms, dur_ms);
+                    g.smtc.update_track(snap);
+                }
+            }
+            g.status_hint = "已切换为仅 SMTC 系统广播模式".to_string();
+            g.save_config();
+            g.notify_windows_redraw();
+            None
+        } else {
+            let plugin_on = g.config.plugin_enabled;
+            let desk_on = plugin_on && g.config.desktop_enabled;
+            let track = g.track.clone();
+            let has_any = track_has_metadata(&track);
+            g.status_hint = "已恢复完整歌词功能".to_string();
+            g.save_config();
+            g.notify_windows_redraw();
+            Some((plugin_on, desk_on, track, has_any))
+        }
+    };
+
+    match action {
+        None => {
+            crate::desktop_wnd::apply_desktop_window_visibility(core, false);
+        }
+        Some((plugin_on, desk_on, track, has_any)) => {
+            if desk_on {
+                crate::desktop_wnd::apply_desktop_window_visibility(core, true);
+            }
+            if plugin_on && has_any {
                 set_track_and_fetch(core, track, false);
             }
         }

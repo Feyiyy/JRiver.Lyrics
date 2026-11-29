@@ -11,7 +11,7 @@ pub mod types;
 pub mod ui_bridge;
 
 use crate::desktop_wnd::{set_desktop_locked, set_desktop_visible};
-use crate::state::{set_plugin_enabled, set_track_and_fetch, SharedCore};
+use crate::state::{set_plugin_enabled, set_smtc_only, set_track_and_fetch, SharedCore};
 use crate::types::{PlaybackState, ThemeColors, TrackMeta, HOST_ACTION_OPEN_PANEL};
 use crate::ui_bridge::{build_search_results_json, build_ui_snapshot_json, handle_ui_command_json};
 use std::ffi::CString;
@@ -35,11 +35,11 @@ fn to_c_string_ptr(s: String) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn jl_create(host_hwnd: isize, _width: i32, _height: i32) -> *mut EngineHandle {
     let core = SharedCore::new(host_hwnd);
-    let (plugin_on, desktop_on) = {
+    let (plugin_on, desktop_on, smtc_only) = {
         let g = core.lock().unwrap();
-        (g.config.plugin_enabled, g.config.desktop_enabled)
+        (g.config.plugin_enabled, g.config.desktop_enabled, g.config.smtc_only)
     };
-    if plugin_on && desktop_on {
+    if plugin_on && desktop_on && !smtc_only {
         set_desktop_visible(&core, true);
     }
     Box::into_raw(Box::new(EngineHandle { core }))
@@ -102,7 +102,7 @@ pub unsafe extern "C" fn jl_sync_playback(
     let mut g = eng.core.lock().unwrap();
     let calibrated = g.clock.calibrate(st, pos_ms, duration_ms);
     let eff_dur = duration_ms.max(g.clock.duration_ms).max(g.track.duration_ms);
-    if g.config.plugin_enabled {
+    if g.config.plugin_enabled && (g.config.smtc_enabled || g.config.smtc_only) {
         let synced_pos = g.clock.current_ms();
         g.smtc.update_playback(st, synced_pos, eff_dur);
     }
@@ -288,6 +288,25 @@ pub unsafe extern "C" fn jl_get_plugin_enabled(handle: *mut EngineHandle) -> i32
     let eng = &*handle;
     let g = eng.core.lock().unwrap();
     if g.config.plugin_enabled { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jl_set_smtc_only(handle: *mut EngineHandle, smtc_only: i32) {
+    if handle.is_null() {
+        return;
+    }
+    let eng = &*handle;
+    set_smtc_only(&eng.core, smtc_only != 0);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jl_get_smtc_only(handle: *mut EngineHandle) -> i32 {
+    if handle.is_null() {
+        return 0;
+    }
+    let eng = &*handle;
+    let g = eng.core.lock().unwrap();
+    if g.config.smtc_only { 1 } else { 0 }
 }
 
 #[no_mangle]
