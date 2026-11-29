@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JRiver 中文歌词</title>
+  <link rel="stylesheet" href="./app.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="bg-layer"></div>
+  <div id="bg-scrim"></div>
+
+  <div id="app">
+    <header class="topbar">
+      <div class="track-box">
+        <div class="cover-wrap">
+          <img id="cover-img" alt="" />
+          <div id="cover-placeholder">♪</div>
+        </div>
+        <div class="track-meta">
+          <div class="title-row">
+            <span id="track-title">JRiver 中文歌词</span>
+            <span id="source-badge" class="badge hidden"></span>
+            <span id="offset-badge" class="badge accent hidden"></span>
+          </div>
+          <div id="track-sub">等待 JRiver 播放曲目...</div>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button id="btn-search" class="glass-btn" title="搜索/切换歌词/导入本地">搜词</button>
+        <button id="btn-sec" class="glass-btn" title="切换译文/音译模式">译优先</button>
+        <button id="btn-desktop" class="glass-btn" title="显示/隐藏桌面歌词 (Ctrl+Alt+D)">桌面</button>
+        <button id="btn-unlock" class="glass-btn accent hidden" title="解锁桌面歌词鼠标穿透 (Ctrl+Alt+L)">解锁</button>
+        <button id="btn-settings" class="glass-btn icon-btn" title="动效/偏移/SMTC/保存设置">⚙</button>
+        <button id="btn-fullscreen" class="glass-btn icon-btn" title="独立弹窗 / 全屏 (F11)">⛶</button>
+        <div class="win-controls" aria-label="窗口控制">
+          <button id="btn-pin" class="glass-btn win-btn" title="独立窗始终置顶">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 2.5h5l-.8 4 2.3 2.2H4l2.3-2.2-.8-4z"/><path d="M8 8.7V14"/></svg>
+          </button>
+          <button id="btn-win-min" class="glass-btn win-btn" title="最小化">
+            <svg width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6"><line x1="3" y1="8.5" x2="13" y2="8.5"/></svg>
+          </button>
+          <button id="btn-win-max" class="glass-btn win-btn" title="最大化 / 还原">
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="10" height="10" rx="1.6"/></svg>
+          </button>
+          <button id="btn-win-close" class="glass-btn win-btn close-btn" title="关闭独立歌词窗">
+            <svg width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="stage">
+      <div id="lyric-layer"></div>
+      <div id="empty-state" class="empty-state">
+        <div class="empty-note">♪</div>
+        <div id="empty-msg">等待 JRiver 播放曲目...</div>
+        <div id="empty-sub">点击右上角「搜词」可在线多源匹配或导入本地 .lrc / .ttml</div>
+      </div>
+      <div id="toast" class="toast hidden"></div>
+    </main>
+
+    <footer id="control-bar" class="control-bar">
+      <div class="progress-row">
+        <span id="time-cur" class="time-lbl">00:00</span>
+        <div id="seek-wrap" class="seek-wrap">
+          <div class="seek-track">
+            <div id="seek-fill" class="seek-fill"></div>
+          </div>
+        </div>
+        <span id="time-dur" class="time-lbl">00:00</span>
+      </div>
+      <div class="ctrl-row">
+        <div class="ctrl-left">
+          <button id="btn-off-minus" class="mini-btn" title="歌词延后 0.1s (Shift+滚轮)">-0.1s</button>
+          <button id="btn-off-reset" class="mini-btn" title="重置时间偏移">0s</button>
+          <button id="btn-off-plus" class="mini-btn" title="歌词提前 0.1s (Shift+滚轮)">+0.1s</button>
+        </div>
+        <div class="ctrl-center">
+          <button id="btn-prev" class="transport-btn" title="上一曲">⏮</button>
+          <button id="btn-play" class="transport-btn primary" title="播放/暂停">▶</button>
+          <button id="btn-next" class="transport-btn" title="下一曲">⏭</button>
+        </div>
+        <div class="ctrl-right">
+          <button id="btn-font-down" class="mini-btn" title="减小字号">A-</button>
+          <button id="btn-font-up" class="mini-btn" title="增大字号">A+</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <aside id="search-drawer" class="drawer hidden">
+    <div class="drawer-head">
+      <span>搜索 / 切换歌词</span>
+      <div class="drawer-head-btns">
+        <button id="btn-import-local" class="glass-btn">导入本地 .lrc/.ttml</button>
+        <button id="btn-refetch" class="glass-btn">强制重搜</button>
+        <button id="btn-close-search" class="glass-btn icon-btn">✕</button>
+      </div>
+    </div>
+    <div class="search-form">
+      <input id="inp-title" type="text" placeholder="歌曲名..." />
+      <input id="inp-artist" type="text" placeholder="歌手名（可选）..." />
+      <select id="sel-source">
+        <option value="ALL">全部来源</option>
+        <option value="AmllDb">AMLL 歌词库</option>
+        <option value="Netease">网易云</option>
+        <option value="QQMusic">QQ音乐</option>
+        <option value="Kugou">酷狗</option>
+        <option value="Lrclib">LRCLIB</option>
+      </select>
+      <button id="btn-do-search" class="glass-btn accent">搜索</button>
+    </div>
+    <div id="search-status" class="search-status">输入曲名后回车搜索，双击行或点击右侧应用</div>
+    <div class="search-body">
+      <div id="cand-list" class="cand-list"></div>
+      <div class="cand-preview-col">
+        <pre id="cand-preview" class="cand-preview"></pre>
+        <div class="cand-actions">
+          <button id="btn-apply" class="glass-btn accent">应用选中歌词</button>
+          <button id="btn-apply-save" class="glass-btn">应用并保存 .lrc</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <aside id="settings-drawer" class="drawer narrow hidden">
+    <div class="drawer-head">
+      <span>歌词设置</span>
+      <button id="btn-close-settings" class="glass-btn icon-btn">✕</button>
+    </div>
+    <div class="settings-body">
+      <div class="sec-title">画面与流畅度</div>
+      <div class="seg-group" id="seg-perf">
+        <button class="seg-btn" data-perf="Eco">省电流畅</button>
+        <button class="seg-btn" data-perf="Balanced">均衡</button>
+        <button class="seg-btn" data-perf="Ultra">极致</button>
+      </div>
+      <div class="setting-hint">「省电流畅」默认 30 帧并关闭离屏特效，大幅降低显卡与风扇负担</div>
+
+      <label class="toggle-row">
+        <div class="toggle-text"><span>动态封面渐变背景</span><small>随专辑封面缓缓流动，关闭改为纯色静谧背景</small></div>
+        <input id="chk-bg" type="checkbox" />
+      </label>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>逐行弹性滚动</span><small>切换歌词行时呈现柔和弹簧错峰滚动效果</small></div>
+        <input id="chk-spring" type="checkbox" />
+      </label>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>远景歌词虚化</span><small>未播放歌词略微模糊，省电档默认关闭</small></div>
+        <input id="chk-blur" type="checkbox" />
+      </label>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>当前句轻度放大</span><small>突出放大正在演唱的主句</small></div>
+        <input id="chk-scale" type="checkbox" />
+      </label>
+
+      <div class="sec-title">歌词与同步</div>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>逐字卡拉OK扫光</span><small>支持 TTML / 网易云 YRC / QQ QRC / 酷狗 KRC 逐字高亮</small></div>
+        <input id="chk-karaoke" type="checkbox" />
+      </label>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>搜词优先匹配逐字歌词</span><small>标题与歌手一致时，优先选用逐字卡拉OK版本</small></div>
+        <input id="chk-prefer-karaoke" type="checkbox" />
+      </label>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>繁体自动转简体</span><small>将港台繁体词库内容自动转换为简体中文</small></div>
+        <input id="chk-t2s" type="checkbox" />
+      </label>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>向系统同步播放状态 (SMTC)</span><small>供 Windows 媒体控制中心或外接歌词栏读取</small></div>
+        <input id="chk-smtc" type="checkbox" />
+      </label>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>显示底部播控栏</span><small>展示进度条、时间偏移微调及字体缩放按钮</small></div>
+        <input id="chk-ctrlbar" type="checkbox" />
+      </label>
+
+      <div class="sec-title">桌面歌词外观</div>
+      <div class="sub-label">显示布局</div>
+      <div class="seg-group" id="seg-desk-layout">
+        <button class="seg-btn" data-layout="Staggered">双行交替</button>
+        <button class="seg-btn" data-layout="Centered">居中双行</button>
+        <button class="seg-btn" data-layout="SingleLine">精简单行</button>
+      </div>
+
+      <div class="sub-label">背景底托</div>
+      <div class="seg-group" id="seg-desk-backdrop">
+        <button class="seg-btn" data-backdrop="Off">纯透</button>
+        <button class="seg-btn" data-backdrop="HoverOnly">悬停显示</button>
+        <button class="seg-btn" data-backdrop="Always">常驻磨砂</button>
+      </div>
+
+      <div class="sub-label">高亮配色</div>
+      <div class="swatch-row" id="swatch-accent">
+        <button class="swatch-btn" data-preset="FollowCover" title="随封面主色">
+          <span class="swatch-dot cover-dot"></span><span>随封面</span>
+        </button>
+        <button class="swatch-btn" data-preset="IceCyan" title="冰川青">
+          <span class="swatch-dot" style="background:#5CE1E6"></span><span>冰川青</span>
+        </button>
+        <button class="swatch-btn" data-preset="Emerald" title="晴空蓝">
+          <span class="swatch-dot" style="background:#60A5FA"></span><span>晴空蓝</span>
+        </button>
+        <button class="swatch-btn" data-preset="Amber" title="琥珀金">
+          <span class="swatch-dot" style="background:#FBBF24"></span><span>琥珀金</span>
+        </button>
+        <button class="swatch-btn" data-preset="Rose" title="樱花粉">
+          <span class="swatch-dot" style="background:#FB7185"></span><span>樱花粉</span>
+        </button>
+        <button class="swatch-btn" data-preset="PureWhite" title="纯白">
+          <span class="swatch-dot" style="background:#FFFFFF"></span><span>纯白</span>
+        </button>
+      </div>
+
+      <div class="font-size-row">
+        <span>字体大小</span>
+        <div class="font-steppers">
+          <button id="btn-desk-font-down" class="mini-btn">A-</button>
+          <span id="desk-font-val" class="font-val">32px</span>
+          <button id="btn-desk-font-up" class="mini-btn">A+</button>
+        </div>
+        <button id="set-desk-lock" class="glass-btn">锁定防误触</button>
+      </div>
+
+      <div class="sec-title">保存歌词到本机</div>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>保存包含逐字时间轴</span><small>关闭则导出所有播放器通用的标准时间行 .lrc</small></div>
+        <input id="chk-export-word" type="checkbox" />
+      </label>
+      <label class="toggle-row">
+        <div class="toggle-text"><span>在线匹配后自动保存 .lrc</span><small>自动保存至歌曲同目录下</small></div>
+        <input id="chk-autosave" type="checkbox" />
+      </label>
+      <div class="btn-grid">
+        <button id="btn-save-lrc" class="glass-btn">保存到歌曲文件夹 (.lrc)</button>
+        <button id="btn-save-tag" class="glass-btn">写入音频文件内嵌标签</button>
+      </div>
+      <div class="hint-foot">提示：Shift + 滚轮微调 ±0.1s · 点击歌词跳播 · F11 全屏 · Ctrl+Alt+L/D 桌词热键</div>
+    </div>
+  </aside>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

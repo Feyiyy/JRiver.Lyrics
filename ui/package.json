@@ -1,0 +1,23 @@
+{
+  "name": "jriver-lyrics-amll-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --minify --target=es2020 --outfile=../dist/ui/app.js"
+  },
+  "dependencies": {
+    "@applemusic-like-lyrics/core": "latest",
+    "@pixi/app": "^7.4.2",
+    "@pixi/core": "^7.4.2",
+    "@pixi/display": "^7.4.2",
+    "@pixi/filter-blur": "^5.1.1",
+    "@pixi/filter-bulge-pinch": "^5.1.1",
+    "@pixi/filter-color-matrix": "^7.4.2",
+    "@pixi/sprite": "^7.4.2",
+    "jss": "^10.10.0",
+    "jss-preset-default": "^10.10.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.2"
+  }
+}

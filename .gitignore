@@ -1,0 +1,20 @@
+# Build & release artifacts
+/dist/
+/vendor/
+/releases/
+
+# Rust build output
+/core/target/
+
+# Node dependencies & root scratch tooling
+/ui/node_modules/
+/node_modules/
+/package.json
+/package-lock.json
+/repomix-output.xml
+/upgrade_to_amll.ps1
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
