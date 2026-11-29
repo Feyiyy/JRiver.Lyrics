@@ -276,33 +276,47 @@ impl SmtcInner {
                     let _ = updater.Update();
                 }
                 self.last_identity.clear();
+                self.last_title.clear();
+                self.last_artist.clear();
+                self.last_album.clear();
+                self.last_cover_path.clear();
                 self.last_state = PlaybackState::Stopped;
                 self.last_position_ms = -1;
+            }
+            if dur_ms > 0 {
+                self.last_duration_ms = dur_ms;
+            } else {
                 self.last_duration_ms = -1;
             }
             return;
         }
 
-        let eff_dur = if dur_ms > 0 { dur_ms } else { self.last_duration_ms.max(0) };
-        if eff_dur > 0
-            && (force || self.last_state != state || self.last_position_ms != pos_ms || self.last_duration_ms != eff_dur)
-        {
-            if let Ok(tl) = SystemMediaTransportControlsTimelineProperties::new() {
-                let zero = TimeSpan { Duration: 0 };
-                let pos = TimeSpan {
-                    Duration: pos_ms.clamp(0, eff_dur) * 10_000,
-                };
-                let dur = TimeSpan {
-                    Duration: eff_dur * 10_000,
-                };
-                let _ = tl.SetStartTime(zero);
-                let _ = tl.SetMinSeekTime(zero);
-                let _ = tl.SetPosition(pos);
-                let _ = tl.SetMaxSeekTime(dur);
-                let _ = tl.SetEndTime(dur);
-                let _ = self.smtc.UpdateTimelineProperties(&tl);
-                self.last_position_ms = pos_ms;
-                self.last_duration_ms = eff_dur;
+        let _ = self.smtc.SetIsEnabled(true);
+        let eff_dur = resolve_effective_duration_ms(dur_ms, self.last_duration_ms);
+        if eff_dur > 0 {
+            let clamped_pos = pos_ms.clamp(0, eff_dur);
+            if force
+                || self.last_state != state
+                || self.last_position_ms != clamped_pos
+                || self.last_duration_ms != eff_dur
+            {
+                if let Ok(tl) = SystemMediaTransportControlsTimelineProperties::new() {
+                    let zero = TimeSpan { Duration: 0 };
+                    let pos = TimeSpan {
+                        Duration: clamped_pos * 10_000,
+                    };
+                    let dur = TimeSpan {
+                        Duration: eff_dur * 10_000,
+                    };
+                    let _ = tl.SetStartTime(zero);
+                    let _ = tl.SetMinSeekTime(zero);
+                    let _ = tl.SetPosition(pos);
+                    let _ = tl.SetMaxSeekTime(dur);
+                    let _ = tl.SetEndTime(dur);
+                    let _ = self.smtc.UpdateTimelineProperties(&tl);
+                    self.last_position_ms = clamped_pos;
+                    self.last_duration_ms = eff_dur;
+                }
             }
         }
         self.last_state = state;
@@ -468,16 +482,36 @@ unsafe extern "system" fn smtc_wnd_proc(
                         position_ms,
                         duration_ms,
                     } => {
+                        let mut snap_dur = duration_ms;
                         if let Some(ref mut snap) = st.last_snap {
                             snap.state = state;
                             snap.position_ms = position_ms;
                             if duration_ms > 0 {
                                 snap.duration_ms = duration_ms;
                             }
+                            snap_dur = snap_dur.max(snap.duration_ms);
                         }
                         if st.enabled {
+                            let need_reapply = state != PlaybackState::Stopped
+                                && st.inner.as_ref().map_or(false, |i| i.last_identity.is_empty());
+                            if need_reapply {
+                                if let (Some(ref mut inner), Some(ref snap)) =
+                                    (&mut st.inner, &st.last_snap)
+                                {
+                                    if !snap.identity.is_empty() || !snap.title.is_empty() {
+                                        if inner.apply_track(snap) {
+                                            let gen = st.cover_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                                            let _ = st.cover_tx.send(CoverJob {
+                                                gen,
+                                                cover_path: snap.cover_path.clone(),
+                                            });
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
                             if let Some(ref mut inner) = st.inner {
-                                inner.apply_state_and_timeline(state, position_ms, duration_ms, false);
+                                inner.apply_state_and_timeline(state, position_ms, snap_dur, false);
                             }
                         }
                     }
@@ -607,5 +641,25 @@ fn run_smtc_loop(
         }
 
         RoUninitialize();
+    }
+}
+
+fn resolve_effective_duration_ms(dur_ms: i64, last_duration_ms: i64) -> i64 {
+    if dur_ms > 0 {
+        dur_ms
+    } else {
+        last_duration_ms.max(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_effective_duration_ms;
+
+    #[test]
+    fn test_effective_duration_prefers_positive_input_or_preserved_last() {
+        assert_eq!(resolve_effective_duration_ms(245_000, -1), 245_000);
+        assert_eq!(resolve_effective_duration_ms(0, 245_000), 245_000);
+        assert_eq!(resolve_effective_duration_ms(0, -1), 0);
     }
 }

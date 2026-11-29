@@ -98,10 +98,13 @@ pub unsafe extern "C" fn jl_sync_playback(
     let eng = &*handle;
     let st = PlaybackState::from_i32(state);
     let mut g = eng.core.lock().unwrap();
+    let calibrated = g.clock.calibrate(st, pos_ms, duration_ms);
+    let eff_dur = duration_ms.max(g.clock.duration_ms).max(g.track.duration_ms);
     if g.config.plugin_enabled {
-        g.smtc.update_playback(st, pos_ms, duration_ms);
+        let synced_pos = g.clock.current_ms();
+        g.smtc.update_playback(st, synced_pos, eff_dur);
     }
-    if g.clock.calibrate(st, pos_ms, duration_ms) {
+    if calibrated {
         g.notify_desktop_redraw(0);
     }
 }

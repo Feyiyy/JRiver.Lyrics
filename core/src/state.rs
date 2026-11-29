@@ -625,11 +625,17 @@ pub fn set_plugin_enabled(core: &Arc<Mutex<SharedCore>>, enabled: bool) {
             let smtc_on = g.config.smtc_enabled;
             let desk_on = g.config.desktop_enabled;
             let track = g.track.clone();
+            let cur_ms = g.clock.current_ms();
+            let dur_ms = g.clock.duration_ms.max(track.duration_ms);
             let has_any = !track.title.trim().is_empty()
                 || !track.artist.trim().is_empty()
                 || !track.file_path.trim().is_empty()
                 || !track.embedded_lyrics.trim().is_empty();
             g.smtc.set_enabled(smtc_on);
+            if smtc_on && has_any {
+                let snap = SmtcTrackSnapshot::from_track(&track, g.clock.state, cur_ms, dur_ms);
+                g.smtc.update_track(snap);
+            }
             g.status_hint = "插件功能已开启".to_string();
             g.notify_windows_redraw();
             Some((desk_on, track, has_any))

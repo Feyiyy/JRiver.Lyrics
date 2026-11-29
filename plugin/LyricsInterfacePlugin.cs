@@ -968,6 +968,7 @@ namespace JRiver.Lyrics
         private string _currentCoverPath = string.Empty;
         private int _lastState = -1;
         private long _lastHostPosMs = -1;
+        private long _lastDurMs = 0;
         private int _mcwsFailCount = 0;
         private string _workingMcwsPath = null;
         private long _nextMcwsRetryMs = 0;
@@ -1985,6 +1986,7 @@ namespace JRiver.Lyrics
                     _lastTrackIdentity = identity;
                     _lastState = state;
                     _lastHostPosMs = posMs;
+                    _lastDurMs = durMs;
 
                     string filePath = string.Empty;
                     string embeddedLyrics = string.Empty;
@@ -2030,6 +2032,7 @@ namespace JRiver.Lyrics
                     {
                     }
 
+                    if (durMs > 0) _lastDurMs = durMs;
                     _currentCoverPath = coverPath;
 
                     if (!_loggedFirstTrack && (fileKey > 0 || !string.IsNullOrEmpty(title)))
@@ -2066,6 +2069,21 @@ namespace JRiver.Lyrics
                 }
                 else
                 {
+                    if (durMs <= 0 && _lastDurMs <= 0)
+                    {
+                        try
+                        {
+                            object fileObj = (fileKey > 0) ? ComDispatch.Call(_mc, "GetFileByKey", fileKey) : null;
+                            if (fileObj == null) fileObj = GetActivePlayingFile();
+                            if (fileObj != null) durMs = ComDispatch.GetLong(fileObj, "Duration", 0) * 1000L;
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    if (durMs > 0) _lastDurMs = durMs;
+                    else if (_lastDurMs > 0) durMs = _lastDurMs;
+
                     if (_lastState == state && _lastHostPosMs == posMs) return;
                     bool isSeek = _lastHostPosMs >= 0 && Math.Abs(posMs - _lastHostPosMs) > 1800;
                     _lastState = state;

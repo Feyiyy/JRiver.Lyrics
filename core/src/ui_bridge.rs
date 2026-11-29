@@ -475,8 +475,11 @@ pub fn handle_ui_command_json(core: &Arc<Mutex<SharedCore>>, json_str: &str) {
             let mut g = core.lock().unwrap();
             let target = ms.max(0);
             let st = g.clock.state;
-            let dur = g.clock.duration_ms;
+            let dur = g.clock.duration_ms.max(g.track.duration_ms);
             g.clock.force_sync(st, target, dur);
+            if g.config.plugin_enabled {
+                g.smtc.update_playback(st, target, dur);
+            }
             g.post_host_action(HOST_ACTION_SEEK_MS, target as isize);
             g.notify_windows_redraw();
         }
@@ -679,6 +682,12 @@ pub fn handle_ui_command_json(core: &Arc<Mutex<SharedCore>>, json_str: &str) {
             let on = g.config.smtc_enabled;
             let plugin_on = g.config.plugin_enabled;
             g.smtc.set_enabled(plugin_on && on);
+            if plugin_on && on {
+                let cur_ms = g.clock.current_ms();
+                let dur_ms = g.clock.duration_ms.max(g.track.duration_ms);
+                let snap = crate::smtc::SmtcTrackSnapshot::from_track(&g.track, g.clock.state, cur_ms, dur_ms);
+                g.smtc.update_track(snap);
+            }
             g.status_hint = if on {
                 "已开启 SMTC 系统媒体广播".to_string()
             } else {
